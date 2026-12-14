@@ -1,15 +1,19 @@
 """Tests for the model-written process, its tools, and the call to orchestra (a fake gateway, on a spare port)."""
 import json
+import tempfile
 import threading
 import unittest
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from unittest import mock
 
 import engine
 import orchestra
 import tools
-from fakes import World, record, says, tool
+from book import Book
+from fakes import BY_TEXT, World, record, says, tool
+from inputs import Event
 
 EIGHT = {"type": "daily", "at": "08:00"}
 FORECAST = record("weather", EIGHT, {"type": "ask", "prompt": "the weather forecast for New York City"})
@@ -73,6 +77,35 @@ class TestAsk(unittest.TestCase):
         row = world.engine.snapshot()["subroutines"][0]
         self.assertEqual((len(world.asked), row["stage"], row["last"]["ok"]), (3, "done", False))
         self.assertEqual(world.engine.health(), "ok")
+
+    def test_a_one_time_text_that_can_never_be_written_says_so_to_the_person(self):
+        world = World(BY_TEXT, says=[tool("schedule", repeat="once", date="2026-12-15", time="08:00", write="a fun fact", label="fun fact")]
+                      + [OSError("down")] * 3)
+        world.message("at 8 tomorrow text me a fun fact")
+        for minute in range(4):
+            world.clock(datetime(2026, 12, 15, 8, minute))
+        self.assertEqual(world.texts, [("me", 'I couldn\'t write your text "fun fact": something kept going wrong. '
+                                              "It was due now and won't be tried again.")])
+        self.assertEqual(world.engine.snapshot()["subroutines"][-1]["stage"], "done")
+
+    def test_saving_for_another_reason_mid_run_cannot_lose_a_one_time_text(self):
+        # While the model is writing, a STOP from someone else saves the book. If the engine then
+        # dies before the model answers, the reminder must still be due when it starts again.
+        path = Path(tempfile.mkdtemp()) / "book.json"
+        world = World(BY_TEXT, book=Book(path), says=[tool("schedule", repeat="once", date="2026-12-15", time="08:00", write="a fun fact", label="fun fact")])
+        world.message("at 8 tomorrow text me a fun fact")
+
+        def dies_mid_call(messages, tools=None, note=None):
+            world.engine.book.save()
+            raise KeyboardInterrupt        # the engine is killed here
+        world.engine.chat = dies_mid_call
+        with self.assertRaises(KeyboardInterrupt):
+            world.engine.tick(world.engine.texted[1], Event("clock", datetime(2026, 12, 15, 8, 0)))
+        again = World(BY_TEXT, book=Book(path), says=[says("Octopuses have three hearts.")], at=datetime(2026, 12, 15, 8, 3))
+        again.clock()
+        self.assertEqual(again.texts, [("me", "Octopuses have three hearts.")])
+        again.clock(minutes=6)
+        self.assertEqual(len(again.texts), 1)
 
 
 FOUND = {"results": [{"name": "New York", "admin1": "New York", "country": "United States", "latitude": 40.7, "longitude": -74.0}]}

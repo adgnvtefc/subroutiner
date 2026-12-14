@@ -65,7 +65,8 @@ def describe(config):
     """A trigger in plain words: "every day at 8:00 AM", "on Tue Dec 15 at 10:00 PM"."""
     if config["type"] == "once":
         at = datetime.fromisoformat(config["at"])
-        return f"on {at.strftime('%a %b')} {at.day} at {clock_time(at)}"
+        year = "" if at.year == datetime.now().year else f", {at.year}"     # said only when it isn't this year
+        return f"on {at.strftime('%a %b')} {at.day}{year} at {clock_time(at)}"
     if config["type"] == "daily":
         days = [d for d in DAYS if d in (config.get("days") or DAYS)]
         which = "day" if days == DAYS else "weekday" if days == WEEKDAYS else ", ".join(d.capitalize() for d in days)

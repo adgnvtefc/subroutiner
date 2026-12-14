@@ -14,8 +14,12 @@ NOTIFY = os.environ.get("NOTIFY_URL", "http://127.0.0.1:8765/notify")
 MAX_TEXT = 300                            # notify's limit per text
 WAIT = timedelta(seconds=300)             # notify sends a person one text per 5 minutes
 SENT = 200
-RETRY = (429, 502, None)   # sent too recently, Messages failed, notify not answering: keep it and try again
-FAILED = {400: "refused", 401: "bad token", 404: "unknown contact"}
+DOWN = "down"              # notify isn't running: nothing was sent
+# What notify's answer means for a text. The rule: a text that MAY have gone out is never sent again.
+LATER = (429, DOWN)        # sent this person something too recently, or notify isn't running: certainly not sent, so it waits
+BAD_TOKEN = 401            # textbot doesn't know the engine's token: certainly not sent, and so is everything else until that's fixed
+GONE = {400: "refused", 404: "unknown contact"}    # certainly not sent, and never will be: dropped, and noted
+UNKNOWN = "unknown"        # anything else (Messages failed or timed out, no answer in time): it may have gone out, so it's dropped, and noted
 
 
 class Print:
@@ -58,7 +62,8 @@ OUTPUTS = {"print": Print, "reply": Reply, "textbot": Textbot}
 
 
 def notifier(token, url=NOTIFY):
-    """The real send. Returns post(to, text), which gives notify's HTTP status, or None if notify isn't answering."""
+    """The real send. Returns post(to, text), which gives notify's HTTP status, DOWN if notify
+    isn't running, or None if it's unclear what happened (no answer in time)."""
     def post(to, text):
         request = urllib.request.Request(url, data=json.dumps({"to": to, "text": text}).encode(),
                                          headers={"Authorization": f"Bearer {token}"})
@@ -67,6 +72,8 @@ def notifier(token, url=NOTIFY):
                 return response.status
         except urllib.error.HTTPError as e:
             return e.code
+        except urllib.error.URLError as e:
+            return DOWN if isinstance(e.reason, ConnectionRefusedError) else None
         except OSError:
             return None
     return post
@@ -77,13 +84,20 @@ def deliver(book, post, now):
     stamp = now.isoformat(timespec="minutes")
     for item in book.ready(now):
         # "sending" is written before the send. If the engine stops between here and the result,
-        # the text is counted as sent when it starts again, so it can never go out twice.
+        # the text is counted as possibly sent when it starts again, so it can never go out twice.
         book.mark(item, "sending")
-        status = post(item["to"], item["text"])
+        try:
+            status = post(item["to"], item["text"])
+        except Exception:      # whatever went wrong, it's unclear whether the text left
+            status = None
         if status == SENT:
             book.finish(item, "sent", stamp)
             book.waits[item["to"]] = now + WAIT
-        elif status in RETRY:
+            book.trouble = None
+        elif status in LATER:
             book.mark(item, "queued")
+        elif status == BAD_TOKEN:
+            book.mark(item, "queued")
+            book.trouble = "textbot refuses the engine's token"
         else:
-            book.finish(item, FAILED.get(status, f"refused ({status})"), stamp)
+            book.finish(item, GONE.get(status, UNKNOWN), stamp)

@@ -57,6 +57,20 @@ class TestWeb(unittest.TestCase):
         self.assertEqual(self.ask("/elsewhere", good)[0], 404)
         self.assertEqual(self.world.asked, [])               # none of these reached the model
 
+    def test_a_request_addressed_to_another_name_is_refused(self):
+        # A web page elsewhere can point its own name at 127.0.0.1 to read a local server through
+        # the browser. Such a request carries that page's name, not ours.
+        for path in ("/api/status", "/health"):
+            request = urllib.request.Request(self.url + path, headers={"Host": "evil.example:8796"})
+            with self.assertRaises(urllib.error.HTTPError) as refused:
+                urllib.request.urlopen(request, timeout=3)
+            self.assertEqual(refused.exception.code, 403)
+        local = urllib.request.Request(self.url.replace("127.0.0.1", "localhost") + "/health")
+        self.assertEqual(urllib.request.urlopen(local, timeout=3).status, 200)
+
+    def test_absurdly_nested_json_is_just_a_bad_request(self):
+        self.assertEqual(self.ask("/message", raw=b"[" * 8000)[0], 400)
+
     def test_with_no_token_set_nothing_can_post(self):
         server = web.serve(0, {}, {"/message": lambda data: (200, {})}, "")
         self.addCleanup(server.server_close)

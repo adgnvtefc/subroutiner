@@ -144,7 +144,7 @@ class TestStop(unittest.TestCase):
 
     def test_stop_also_holds_texts_already_waiting(self):
         world = World(record("nag", DAILY, output={"type": "textbot", "to": "me"}))
-        world.statuses = [None]                              # notify is down, so the text waits
+        world.statuses = ["down"]                            # notify is down, so the text waits
         world.clock(datetime(2026, 12, 15, 8, 0))
         world.message("stop")
         world.clock(minutes=1)
@@ -153,10 +153,14 @@ class TestStop(unittest.TestCase):
         world.clock(minutes=1)
         self.assertEqual(len(world.texts), 2)
 
-    def test_stop_from_someone_the_engine_never_texts_is_ordinary_chat(self):
-        world = World(BY_TEXT, says=[{"content": "no"}])
+    def test_stop_from_someone_the_engine_has_nothing_to_do_with_is_ordinary_chat(self):
+        world = World(BY_TEXT)
         self.assertEqual(world.message("stop", sender="stranger"), [])
-        self.assertEqual(world.message("stop"), [])          # "me" has nothing yet: the model sorts it, and says no
+        self.assertEqual(world.asked, [])                    # not allowed to make subroutines, so no model call either
+        # Someone who can make subroutines can stop before having any, and "Stop." counts.
+        self.assertEqual(world.message(" Stop. "), [engine.STOPPED])
+        self.assertEqual(world.message("START!"), [engine.STARTED])
+        self.assertEqual(world.asked, [])
 
 
 class TestHealth(unittest.TestCase):
@@ -189,12 +193,21 @@ class TestHealth(unittest.TestCase):
 
     def test_a_text_stuck_in_the_outbox_is_reported(self):
         world = World(record("nag", DAILY, output={"type": "textbot", "to": "me"}))
-        world.statuses = [None] * 20
+        world.statuses = ["down"] * 20
         world.clock(datetime(2026, 12, 15, 8, 0))
         world.clock(minutes=5)
         self.assertEqual(world.engine.health(), "ok")
         world.clock(minutes=6)
         self.assertEqual(world.engine.health(), "issues: 1 text(s) stuck in the outbox")
+
+    def test_texts_only_waiting_their_turn_are_not_stuck(self):
+        to_me = {"type": "textbot", "to": "me"}
+        world = World(*(record(name, DAILY, output=to_me) for name in "abcd"))
+        world.clock(datetime(2026, 12, 15, 8, 0))
+        for _ in range(3):                                   # one goes every 5 minutes: the last waits 15
+            world.clock(minutes=5)
+            self.assertEqual(world.engine.health(), "ok")
+        self.assertEqual([text for _, text in world.texts], list("abcd"))
 
 
 class StopError(Exception):

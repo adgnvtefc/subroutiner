@@ -21,12 +21,24 @@ def serve(port, gets, posts=None, token=""):
     posts = posts or {}
 
     class Handler(BaseHTTPRequestHandler):
+        timeout = 30     # seconds a connection may sit silent before it's dropped
+
+        def local(self):
+            """Whether the request was addressed to this Mac by its local name. A web page elsewhere
+            that tricks a browser into calling us arrives with its own site's name, and is refused."""
+            mine = self.server.server_address[1]
+            return self.headers.get("Host", "") in (f"127.0.0.1:{mine}", f"localhost:{mine}")
+
         def do_GET(self):
+            if not self.local():
+                return self.answer(403, "not from here")
             if self.path not in gets:
                 return self.answer(404, "not found")
             self.answer(200, gets[self.path]())
 
         def do_POST(self):
+            if not self.local():
+                return self.answer(403, {"error": "not from here"})
             if self.path not in posts:
                 return self.answer(404, {"error": "not found"})
             header = self.headers.get("Authorization", "")
@@ -39,7 +51,7 @@ def serve(port, gets, posts=None, token=""):
                 if not 0 < length <= MAX_BODY:
                     raise ValueError
                 data = json.loads(self.rfile.read(length))
-            except ValueError:
+            except (ValueError, RecursionError):     # not JSON, or nested absurdly deep
                 return self.answer(400, {"error": "send a JSON object"})
             self.answer(*posts[self.path](data))
 

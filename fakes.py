@@ -45,7 +45,10 @@ class World:
 
     def post(self, to, text):
         self.texts.append((to, text))
-        return self.statuses.pop(0) if self.statuses else 200
+        answer = self.statuses.pop(0) if self.statuses else 200     # 200: sent
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
     def clock(self, at=None, minutes=0):
         """Move the clock (to `at`, or on by `minutes`) and tell the engine, as the clock input would."""

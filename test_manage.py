@@ -4,6 +4,7 @@ these check what the engine does with the model's answer, and that it trusts non
 import unittest
 from datetime import datetime
 
+import manage
 from fakes import BY_TEXT, World, record, says, tool
 
 BY_CLI = record("by-cli", {"type": "message", "source": "cli"}, {"type": "manage"}, {"type": "reply"})
@@ -124,6 +125,56 @@ class TestListingAndCancelling(unittest.TestCase):
         self.world.clock(datetime(2026, 12, 15, 22, 0))
         self.world.says = [tool("show")]
         self.assertEqual(self.world.message("list"), ["Your subroutines:\n#2 NYC weather: every day at 8:00 AM"])
+
+    def test_cancel_takes_the_number_however_the_model_writes_it(self):
+        for number in (1, "1", "#1"):
+            world = World(BY_TEXT, says=[tool("schedule", **GROCERIES), tool("cancel", id=number)])
+            world.message("remind me at 10 pm tomorrow to buy groceries")
+            self.assertEqual(world.message("cancel that"), ['Cancelled #1: "buy groceries".'], number)
+        world = World(BY_TEXT, says=[tool("cancel", id="the first")])
+        self.assertEqual(world.message("cancel the first"), ["I couldn't tell which one to cancel. You have no subroutines."])
+
+    def test_cancel_also_drops_its_text_that_was_still_waiting_to_go(self):
+        nag = dict(repeat="once", date="2026-12-15", time="08:00", say="one", label="one")
+        world = World(BY_TEXT, says=[tool("schedule", **nag), tool("schedule", **dict(nag, say="two", label="two")), tool("cancel", id=2)])
+        world.message("remind me")
+        world.message("and again")
+        world.clock(datetime(2026, 12, 15, 8, 0))            # "one" goes; "two" waits out the 5 minutes
+        self.assertEqual(world.message("cancel #2"), ['Cancelled #2: "two".'])
+        world.clock(minutes=6)
+        self.assertEqual(world.texts, [("me", "one")])
+
+    def test_one_cancelled_while_the_model_is_still_writing_it_sends_nothing(self):
+        world = World(BY_TEXT, says=[tool("schedule", **WEATHER)])
+        world.message("weather every morning please")
+
+        def cancelled_meanwhile(messages, tools=None, note=None):
+            world.engine.cancel("me", 1)
+            return says("Rain today.")
+        world.engine.chat = cancelled_meanwhile
+        world.clock(datetime(2026, 12, 15, 8, 0))
+        world.clock(minutes=1)
+        self.assertEqual((world.texts, world.engine.snapshot()["outbox"], world.engine.health()), ([], [], "ok"))
+
+    def test_a_request_the_model_garbles_says_so_and_does_not_lose_the_others(self):
+        garbled = {"id": "call-2", "function": {"name": "schedule", "arguments": "[1, 2"}}
+        not_an_object = {"id": "call-3", "function": {"name": "cancel", "arguments": "null"}}
+        answer = tool("schedule", **GROCERIES)
+        answer["tool_calls"] += [garbled, not_an_object]
+        world = World(BY_TEXT, says=[answer, tool("schedule", repeat="weekly", time="08:00", days=5, say="x", label="x")])
+        reply = world.message("remind me at 10 pm tomorrow to buy groceries, and something odd")[0].split("\n")
+        self.assertEqual((reply[0][:6], reply[1:]), ("Set #1", [manage.UNREADABLE] * 2))
+        self.assertEqual(world.message("every 5 at 8"), ["I couldn't set that up: I need to know which days."])
+        self.assertEqual(len(texted(world)), 1)
+
+    def test_daily_with_days_means_those_days_and_another_year_is_said(self):
+        weekdays = dict(repeat="daily", time="07:30", days=["mon", "tue", "wed", "thu", "fri"], say="vitamins", label="vitamins")
+        far = dict(GROCERIES, date="2027-12-15")
+        world = World(BY_TEXT, says=[tool("schedule", **weekdays), tool("schedule", **far)])
+        self.assertIn("every weekday at 7:30 AM", world.message("every weekday at 7:30 tell me to take my vitamins")[0])
+        self.assertEqual(texted(world)[0]["trigger"], {"type": "daily", "at": "07:30", "days": ["mon", "tue", "wed", "thu", "fri"]})
+        year = "" if datetime.now().year == 2027 else ", 2027"     # the year is left out only when it's this one
+        self.assertIn(f"on Wed Dec 15{year} at 10:00 PM", world.message("remind me next december")[0])
 
     def test_several_tool_calls_in_one_answer_are_all_done(self):
         both = tool("cancel", id=1)

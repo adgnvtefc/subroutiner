@@ -29,6 +29,7 @@ LATE_MINUTES = 5       # a run later than this says so in its text
 GRACE_MINUTES = 60     # a repeating pipeline missed by more than this is skipped until its next time
 TRIES = 3              # a timed run that fails is tried again on the next minute, this many times in all
 STUCK = timedelta(minutes=10)   # a text waiting this long in the outbox is reported by /health
+GAVE_UP = 'I couldn\'t write your text "{label}": something kept going wrong. It was due now and won\'t be tried again.'
 STOPPED = "Stopped. I won't text you anything until you text START."
 STARTED = "Started again."
 
@@ -127,12 +128,18 @@ class Engine:
             return sub
 
     def cancel(self, owner, sub_id):
+        """Drop one of this person's subroutines, and any text from it that's still waiting to go."""
         with self.book.lock:
             sub = self.book.remove(owner, sub_id)
             if sub:
                 self.texted.pop(sub["id"], None)
+                self.book.unqueue(f"#{sub['id']}")
                 self.status.forget(f"#{sub['id']}")
             return sub
+
+    def current(self, pipeline):
+        """Whether this pipeline is still one of ours: a texted one can be cancelled while it runs."""
+        return not pipeline.texted or self.texted.get(pipeline.record["id"]) is pipeline
 
     # Handling events
 
@@ -145,7 +152,9 @@ class Engine:
                     self.tick(pipeline, event)
                 if self.post:
                     outputs.deliver(self.book, self.post, self.now())
-                self.book.tidy()
+                with self.book.lock:
+                    for sub in self.book.tidy():
+                        self.texted.pop(sub["id"], None)
             elif not self.stop_or_start(event):
                 for pipeline in self.pipelines():
                     if pipeline.trigger["type"] == "message" and triggers.message(pipeline.trigger, event):
@@ -159,48 +168,78 @@ class Engine:
         Late is normal after the Mac slept or the engine was down. A one-time pipeline always runs,
         however late. A repeating one runs if it's within GRACE_MINUTES of a time it was due;
         anything older is skipped, so a week off doesn't send a week of forecasts.
-        A run that fails (the model is down, say) is tried again on the next minute, up to TRIES times.
+
+        Its next time is only moved on at the moment its text is saved (see run), so stopping the
+        engine at any point neither loses a run nor repeats one. A run that fails (the model is
+        down, say) leaves it due, and it's tried again on the next minute, TRIES times in all.
         """
-        due = pipeline.state.get("next")
-        if not due or pipeline.to in self.book.stopped or datetime.fromisoformat(due) > event.at:
-            return
-        latest = datetime.fromisoformat(due)        # the most recent time it was due
-        following = triggers.next_time(pipeline.trigger, latest)
-        while following and following <= event.at:
-            latest, following = following, triggers.next_time(pipeline.trigger, following)
-        # Its next time is moved on before it runs, and saved with its text: stopping mid-run can't run it twice.
-        set_next(pipeline, following)
-        late = int((event.at - latest).total_seconds() // 60)
-        if pipeline.trigger["type"] in triggers.REPEATING and late > GRACE_MINUTES:
-            pipeline.state["last"] = {"at": stamp(self.now()), "ok": True, "skipped": True}
-            self.saved(pipeline)
-            return
+        with self.book.lock:
+            due = pipeline.state.get("next")
+            if not due or pipeline.to in self.book.stopped or datetime.fromisoformat(due) > event.at:
+                return
+            latest = datetime.fromisoformat(due)        # the most recent time it was due
+            following = triggers.next_time(pipeline.trigger, latest)
+            while following and following <= event.at:
+                latest, following = following, triggers.next_time(pipeline.trigger, following)
+            late = int((event.at - latest).total_seconds() // 60)
+            if pipeline.trigger["type"] in triggers.REPEATING and late > GRACE_MINUTES:
+                set_next(pipeline, following)
+                pipeline.state["last"] = {"at": stamp(self.now()), "ok": True, "skipped": True}
+                self.saved(pipeline)
+                return
         note = f"(Late: this was due {latest.strftime('%a')} {triggers.clock_time(latest)}.) " if late > LATE_MINUTES else ""
-        tries = pipeline.state.pop("tries", 0) + 1
-        if not self.run(pipeline, event, note):
+
+        def move_on():
+            set_next(pipeline, following)
+            pipeline.state.pop("tries", None)
+
+        if self.run(pipeline, event, note, move_on):
+            return
+        with self.book.lock:
+            if not self.current(pipeline):
+                return
+            tries = pipeline.state.get("tries", 0) + 1
             if tries < TRIES:
-                pipeline.state.update(next=stamp(latest), tries=tries)     # due again on the next minute
+                pipeline.state.update(next=stamp(latest), tries=tries)     # still due: tried again on the next minute
                 pipeline.state.pop("done", None)
-            elif pipeline.state.get("done"):
-                self.status.forget(pipeline.name)     # it will never run again, so it can't be "failing" for ever
+            else:
+                move_on()                                # given up on, for this time
+                if following is None:                    # a one-time pipeline never gets another go, so say so
+                    self.status.forget(pipeline.name)    # it can't be "failing" for ever
+                    if pipeline.to:
+                        self.book.queue(pipeline.to, GAVE_UP.format(label=pipeline.record.get("label", pipeline.name)),
+                                        pipeline.name, stamp(event.at))
             self.saved(pipeline)
 
-    def run(self, pipeline, event, note=""):
+    def run(self, pipeline, event, note="", move_on=None):
         """process -> output, once. A failure is recorded and reported by /health; it stops nothing else.
-        Returns whether it worked."""
+        Returns whether it worked.
+
+        The process can take a while (a model call), and nothing is locked while it works. Then,
+        in one step that nothing else can cut into: a timed pipeline's next time is moved on
+        (`move_on`), its text is handed to its output, and both are saved in the same write.
+        """
         self.status.started(pipeline.name)
         started, last = self.now(), {"ok": True}
         try:
             text = PROCESSES[pipeline.process["type"]](pipeline.process, event, self)
-            if text is not None:
-                pipeline.output.send(note + text, event)
+            with self.book.lock:
+                if not self.current(pipeline):      # cancelled while it was working: nothing goes out
+                    self.status.ran(pipeline.name, ok=True)
+                    self.status.forget(pipeline.name)
+                    return True
+                if move_on:
+                    move_on()
+                if text is not None:
+                    pipeline.output.send(note + text, event)
         except Exception as e:
             last = {"ok": False, "error": type(e).__name__}
             print(f"pipeline {pipeline.name!r} failed: {e!r}", file=sys.stderr, flush=True)
-        last.update(at=stamp(self.now()), seconds=round((self.now() - started).total_seconds(), 1))
-        pipeline.state.update(last=last, runs=pipeline.state.get("runs", 0) + 1)
-        self.status.ran(pipeline.name, last["ok"])
-        self.saved(pipeline)
+        with self.book.lock:
+            last.update(at=stamp(self.now()), seconds=round((self.now() - started).total_seconds(), 1))
+            pipeline.state.update(last=last, runs=pipeline.state.get("runs", 0) + 1)
+            self.status.ran(pipeline.name, last["ok"])
+            self.saved(pipeline)
         return last["ok"]
 
     def saved(self, pipeline):
@@ -209,10 +248,13 @@ class Engine:
 
     def stop_or_start(self, event):
         """STOP from a person holds every text to them until START. No model is involved.
-        True if the message was one of those two words, from someone the engine texts."""
-        word, person = event.text.strip().lower(), event.sender
-        texts_them = person in self.book.stopped or any(p.to == person for p in self.pipelines())
-        if word not in ("stop", "start") or not event.reply or not texts_them:
+        True if the message was one of those two words, from someone the engine texts or takes texts from."""
+        word, person = event.text.strip().strip(".!").strip().lower(), event.sender
+        with self.book.lock:
+            known = person in self.book.stopped or any(
+                p.to == person or (p.trigger["type"] == "message" and person in p.trigger.get("from", ()))
+                for p in self.pipelines())
+        if word not in ("stop", "start") or not event.reply or not known:
             return False
         self.book.stop(person, stopped=(word == "stop"))
         event.reply(STOPPED if word == "stop" else STARTED)
@@ -224,11 +266,20 @@ class Engine:
         """What GET /health answers."""
         now = self.now()
         with self.book.lock:
-            stuck = [i for i in self.book.outbox
-                     if i["to"] not in self.book.stopped and now - datetime.fromisoformat(i["at"]) > STUCK]
-            refused = self.book.recent and self.book.recent[-1]["result"] not in ("sent", "unknown") and self.book.recent[-1]["result"]
-        return self.status.report(([f"{len(stuck)} text(s) stuck in the outbox"] if stuck else [])
-                                  + ([f"the last text wasn't sent: {refused}"] if refused else []))
+            def moving(person):     # a text reached them lately, so the others are only waiting their turn
+                return any(r["to"] == person and r["result"] == "sent" and now - datetime.fromisoformat(r["at"]) <= STUCK
+                           for r in self.book.recent)
+            stuck = [i for i in self.book.outbox if i["to"] not in self.book.stopped
+                     and now - datetime.fromisoformat(i["at"]) > STUCK and not moving(i["to"])]
+            result = self.book.recent[-1]["result"] if self.book.recent else "sent"
+            issues = [f"{len(stuck)} text(s) stuck in the outbox"] if stuck else []
+            if self.book.trouble:
+                issues.append(self.book.trouble)
+            if result == outputs.UNKNOWN:
+                issues.append("the last text may not have gone out")
+            elif result != "sent":
+                issues.append(f"the last text wasn't sent: {result}")
+        return self.status.report(issues)
 
     def snapshot(self):
         """What GET /api/status answers: every subroutine and where it is. Times are milliseconds since 1970."""

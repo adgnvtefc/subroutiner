@@ -7,6 +7,7 @@ the text isn't about any of that; then this process says nothing, and textbot an
 as ordinary chat. The model only chooses the tool and fills in its arguments. Everything it
 asks for is checked here before anything is made, and the reply is written here, not by the model.
 """
+import sys
 from datetime import date, datetime, timedelta
 
 import orchestra
@@ -15,6 +16,7 @@ import triggers
 MOST = 20         # subroutines one person can have at a time
 LABEL = 60        # characters of a subroutine's label
 AHEAD = 8         # how many coming days the model is shown, so it needn't work out dates itself
+UNREADABLE = "Something went wrong reading that, so nothing was changed. Try saying it another way."
 
 SYSTEM = """You sort one text message that a person sent to their assistant. Decide whether it asks for one of these:
 - to be reminded of something, or texted something, later (once or on a schedule): call schedule
@@ -60,7 +62,17 @@ def manage(config, event, engine):
         mine="\n".join(line(sub) for sub in mine) or "none")
     message = engine.chat([{"role": "system", "content": system}, {"role": "user", "content": event.text}],
                           tools=TOOLS, note={"for": "manage"})
-    replies = [ACTIONS[name](arguments, event, engine) for _, name, arguments in orchestra.calls(message) if name in ACTIONS]
+    replies = []
+    for _, name, arguments in orchestra.calls(message):
+        if name not in ACTIONS:
+            continue
+        try:
+            if arguments is None:
+                raise ValueError("the model's request couldn't be read")
+            replies.append(ACTIONS[name](arguments, event, engine))
+        except Exception as e:     # one request going wrong mustn't lose the reply to another
+            print(f"manage: {name} failed: {e!r}", file=sys.stderr, flush=True)
+            replies.append(UNREADABLE)
     return "\n".join(replies) or None
 
 
@@ -94,10 +106,11 @@ def when(arguments, now):
         if at <= now:
             raise ValueError("that time has already passed.")
         return {"type": "once", "at": at.isoformat(timespec="minutes")}
-    if repeat == "daily":
+    asked = arguments.get("days") if isinstance(arguments.get("days"), list) else []
+    days = [day for day in triggers.DAYS if day in asked]
+    if repeat == "daily" and not days:
         return {"type": "daily", "at": f"{clock:%H:%M}"}
-    if repeat == "weekly":
-        days = [day for day in triggers.DAYS if day in (arguments.get("days") or [])]
+    if repeat in ("daily", "weekly"):      # "daily" with days is a model's way of saying "every weekday"
         if not days:
             raise ValueError("I need to know which days.")
         return {"type": "daily", "at": f"{clock:%H:%M}", "days": days}
@@ -120,20 +133,25 @@ def schedule(arguments, event, engine):
     try:
         trigger = when(arguments, engine.now())
         process, label = what(arguments)
-        if len(engine.book.mine(event.sender)) >= MOST:
-            raise ValueError(f"you already have {MOST}. Cancel one first.")
     except ValueError as e:
         return f"I couldn't set that up: {e}"
     # Made by text, it texts back the person who asked. Made from the command line, it prints.
     output = {"type": "textbot", "to": event.sender} if event.source == "textbot" else {"type": "print"}
-    sub = engine.make(event.sender, label, {"trigger": trigger, "process": process, "output": output})
+    with engine.book.lock:      # counted and added in one go, so two texts at once can't both slip under the limit
+        if len(engine.book.mine(event.sender)) >= MOST:
+            return f"I couldn't set that up: you already have {MOST}. Cancel one first."
+        sub = engine.make(event.sender, label, {"trigger": trigger, "process": process, "output": output})
     return f'Set #{sub["id"]}: "{label}", {triggers.describe(trigger)}. To remove it, text: cancel #{sub["id"]}'
 
 
 def cancel(arguments, event, engine):
-    sub = engine.cancel(event.sender, arguments.get("id"))
+    try:
+        number = int(str(arguments.get("id")).lstrip("#"))     # models send 2, "2" and "#2"
+    except ValueError:
+        return "I couldn't tell which one to cancel. " + listing(event, engine)
+    sub = engine.cancel(event.sender, number)
     if not sub:
-        return f"You have no #{arguments.get('id')}. " + listing(event, engine)
+        return f"You have no #{number}. " + listing(event, engine)
     return f'Cancelled #{sub["id"]}: "{sub["label"]}".'
 
 

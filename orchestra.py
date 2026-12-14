@@ -37,6 +37,13 @@ def chat(messages, tools=None, note=None):
 
 
 def calls(message):
-    """The tools a model's message asks for: [(call id, tool name, arguments)]."""
-    return [(call.get("id", ""), call["function"]["name"], json.loads(call["function"]["arguments"] or "{}"))
-            for call in message.get("tool_calls") or []]
+    """The tools a model's message asks for: [(call id, tool name, arguments)].
+    Arguments are a dict, or None when the model wrote something that isn't a JSON object."""
+    found = []
+    for call in message.get("tool_calls") or []:
+        try:
+            arguments = json.loads(call["function"].get("arguments") or "{}")
+        except ValueError:
+            arguments = None
+        found.append((call.get("id", ""), call["function"]["name"], arguments if isinstance(arguments, dict) else None))
+    return found

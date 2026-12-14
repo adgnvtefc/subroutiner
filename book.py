@@ -23,6 +23,7 @@ class Book:
         self.path = Path(path) if path else None
         self.lock = threading.RLock()     # the clock, textbot and the status page all use the book at once
         self.waits = {}                   # person -> the earliest time their next text may go (not saved)
+        self.trouble = None               # why texts aren't going out, when textbot refuses them all (not saved)
         self.data = {"next_id": 1, "subroutines": [], "outbox": [], "stopped": [], "recent": []}
         if self.path and self.path.exists():
             self.data.update(json.loads(self.path.read_text()))
@@ -44,6 +45,8 @@ class Book:
             tmp = self.path.with_suffix(".tmp")
             with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
                 json.dump(self.data, f, indent=1)
+                f.flush()
+                os.fsync(f.fileno())     # on the disk before it replaces the old one, so a power cut can't leave half a file
             os.replace(tmp, self.path)
 
     # Subroutines made by text
@@ -73,11 +76,14 @@ class Book:
             return [s for s in self.subroutines if s["owner"] == owner and not s["state"].get("done")]
 
     def tidy(self):
-        """Forget the oldest finished subroutines beyond the last few."""
+        """Forget the oldest finished subroutines beyond the last few. Returns the ones forgotten."""
         with self.lock:
-            done = [s for s in self.subroutines if s["state"].get("done")]
-            for sub in done[:-KEEP_DONE]:
+            old = [s for s in self.subroutines if s["state"].get("done")][:-KEEP_DONE]
+            for sub in old:
                 self.subroutines.remove(sub)
+            if old:
+                self.save()
+            return old
 
     # STOP and START
 
@@ -97,13 +103,21 @@ class Book:
             self.outbox.append({"to": to, "text": text, "from": source, "at": at, "state": "queued"})
             self.save()
 
+    def unqueue(self, source):
+        """Drop the texts from one pipeline that are still waiting (not one that's being sent right now)."""
+        with self.lock:
+            self.data["outbox"] = [i for i in self.outbox if not (i["from"] == source and i["state"] == "queued")]
+            self.save()
+
     def ready(self, now):
-        """The oldest waiting text for each person who can get one now."""
+        """The oldest waiting text for each person who can get one now. A person whose oldest
+        text is being sent this moment gets nothing more until that's settled."""
         with self.lock:
             first = {}
             for item in self.outbox:
                 first.setdefault(item["to"], item)
-            return [i for i in first.values() if i["to"] not in self.stopped and self.waits.get(i["to"], now) <= now]
+            return [i for i in first.values() if i["state"] == "queued" and i["to"] not in self.stopped
+                    and self.waits.get(i["to"], now) <= now]
 
     def mark(self, item, state):
         with self.lock:

@@ -51,15 +51,16 @@ As a service (starts at login, restarts if it stops): `./launchd/install.sh`
 4. When its minute comes, its text goes into the outbox and from there to textbot's notify
    service, the only way a text leaves.
 
-`STOP` and `START` are handled by the engine with no model: STOP holds every subroutine and
-queued text for that person until they text START.
+`STOP` and `START` (any capitals, with or without a full stop) are handled by the engine with no
+model: STOP holds every subroutine and queued text for that person until they text START.
 
 ## Port, health and API
 
 `PORT` (default 8796), on 127.0.0.1 only.
 
 - `GET /health`: `ok`, or `issues: …` (the clock fell behind, a run has been going over 10 minutes,
-  N pipelines failed on their last run, texts stuck in the outbox, the last text wasn't sent).
+  N pipelines failed on their last run, texts stuck in the outbox, textbot refuses the engine's
+  token, the last text wasn't sent or may not have gone out).
   Counts only. Registered on monitor-hub.
 - `GET /api/status`: every subroutine and where it is (`waiting`, `processing`, `sending`, `done`,
   `stopped`), the outbox, and the last 30 sends (who and when, never the words). monitor-hub's
@@ -90,17 +91,33 @@ subroutines, and each can only see, cancel and be texted by their own.
 
 ## Rules it keeps
 
-- **A text is never sent twice.** A subroutine's next time is moved on, and its text queued, in one
-  save before anything is sent; a text is marked "sending" before the send. If the engine stops
-  mid-send, that text is marked "unknown" and not sent again.
+- **A text is never sent twice.** That rule wins over "always delivered":
+  - A subroutine's next time is moved on only in the same save that queues its text, and nothing
+    is locked or changed while the model writes. Stop the engine at any point and the run is
+    neither lost nor repeated.
+  - A text is marked "sending" before the send. If the engine stops mid-send, it's noted as
+    "unknown" and not sent again.
+  - What textbot's notify answers decides the rest. *Certainly not sent* (this person was texted
+    under 5 minutes ago, notify isn't running, or it refuses the engine's token): the text waits
+    and is tried again each minute. *Might have been sent* (Messages failed or timed out, or no
+    answer came back in time): it's noted as "unknown" and dropped, and `/health` says the last
+    text may not have gone out. *Never can be* (unknown contact): dropped, and noted.
 - **Missed times.** A one-time subroutine always runs, marked "(Late: …)" if over 5 minutes late.
   A repeating one runs if under an hour late; older ones are skipped, so a week off doesn't send a
   week of forecasts.
-- **A failed run** (the model is down) is tried again on the next two minutes, then waits for its
-  next time. Nothing is texted about the failure; `/health` and the page show it.
+- **A failed run** (the model is down) is tried again on the next two minutes. After that a
+  repeating one waits for its next time; a one-time one texts the person that it couldn't be
+  written, by name, and ends.
+- **Cancelling** also drops that subroutine's text if it was still waiting to go, and one
+  cancelled while the model is writing sends nothing.
+- **Who.** Only people in `by-text`'s `from` list can make subroutines. A subroutine's owner and
+  who it texts come from who sent the text, never from the model; the model only picks a tool and
+  its arguments, and every argument is checked in code.
 - **textbot's limits apply.** One text per person per 5 minutes, 300 characters. The outbox waits
   out the 5 minutes; longer text is cut with "…".
 - **A cut-off model reply is never used**, so the model's unfinished thinking can't be texted.
+- **The web server** answers on 127.0.0.1 only, and only requests addressed to `127.0.0.1` or
+  `localhost` (so a web page can't reach it through a browser). `/message` needs the token.
 - At most 20 subroutines per person.
 
 ## Exceptions and flags
@@ -118,6 +135,13 @@ subroutines, and each can only see, cancel and be texted by their own.
 - **`/api/status` has no token**: any program on this Mac can read the labels ("buy groceries"),
   and monitor-hub shows them to the tailnet.
 - No quiet hours; queued texts never expire (a text held by STOP goes out on START, however late).
+- **When Messages is failing, texts are lost, not delayed.** notify answers the same (502) whether
+  Messages refused a text or took too long over it, so the engine can't tell if it left, and
+  doesn't risk sending it twice. If notify said which, the refused ones could be retried.
+- **Clock changes.** Times are this Mac's local time. On the night clocks go back, something set
+  between 1 and 2 AM can run an hour early; on the night they go forward, a 2:30 AM one runs at 3.
+- The time is the model's reading of the text; code only checks it's real and not in the past.
+  The "Set #N" reply says exactly what was set.
 - Hand-written pipelines keep nothing between runs: one missed while the engine was down is skipped.
 - Under launchd there is no terminal, so the `cli` input ends at once.
 - The engine reads the model's key from `~/projects/harness/.env`.

@@ -35,8 +35,8 @@ class TestOutbox(unittest.TestCase):
         world.clock(minutes=1)
         self.assertEqual(world.texts[2], ("me", "b"))
 
-    def test_a_text_notify_cannot_send_yet_stays_and_is_tried_again(self):
-        for answer in (429, 502, None):      # sent too recently, Messages failed, notify not answering
+    def test_a_text_that_certainly_was_not_sent_stays_and_is_tried_again(self):
+        for answer in (429, "down"):      # this person was texted too recently; notify isn't running
             world = World(record("nag", EIGHT, output=TO_ME))
             world.statuses = [answer]
             world.clock(MORNING)
@@ -44,6 +44,38 @@ class TestOutbox(unittest.TestCase):
             world.clock(minutes=1)
             self.assertEqual(world.texts, [("me", "nag")] * 2, answer)
             self.assertEqual(world.engine.snapshot()["outbox"], [])
+
+    def test_a_text_that_may_have_gone_out_is_never_sent_again(self):
+        # Messages failed or timed out (502), no answer in time (None), or the send blew up: any of
+        # these can happen after the text has left, so it's noted and dropped, not tried again.
+        for answer in (502, None, OSError("odd")):
+            world = World(record("nag", EIGHT, output=TO_ME))
+            world.statuses = [answer]
+            world.clock(MORNING)
+            world.clock(minutes=1)
+            world.clock(minutes=5)
+            self.assertEqual(world.texts, [("me", "nag")], answer)
+            snap = world.engine.snapshot()
+            self.assertEqual((snap["outbox"], snap["recent"][0]["result"]), ([], "unknown"), answer)
+            self.assertEqual(world.engine.health(), "issues: the last text may not have gone out")
+
+    def test_while_textbot_refuses_the_token_everything_waits_and_health_says_so(self):
+        world = World(record("nag", EIGHT, output=TO_ME))
+        world.statuses = [401, 401]
+        world.clock(MORNING)
+        world.clock(minutes=1)
+        self.assertEqual([i["state"] for i in world.engine.snapshot()["outbox"]], ["queued"])
+        self.assertEqual(world.engine.health(), "issues: textbot refuses the engine's token")
+        world.clock(minutes=1)                               # the token is fixed
+        self.assertEqual((world.engine.snapshot()["outbox"], world.engine.health()), ([], "ok"))
+
+    def test_a_text_being_sent_is_not_picked_up_a_second_time(self):
+        world = World(record("nag", EIGHT, output=TO_ME))
+        book = world.engine.book
+        book.queue("me", "first", "nag", "2026-12-15T08:00")
+        book.queue("me", "second", "nag", "2026-12-15T08:00")
+        book.mark(book.outbox[0], "sending")                 # as if another send were in the middle of it
+        self.assertEqual(book.ready(MORNING), [])            # and the second doesn't jump the first
 
     def test_a_text_notify_refuses_for_good_is_dropped_and_noted(self):
         world = World(record("nag", EIGHT, output=TO_ME))
@@ -110,7 +142,7 @@ class TestNotifier(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
-        self.assertIsNone(post("me", "nobody is listening now"))
+        self.assertEqual(post("me", "nobody is listening now"), outputs.DOWN)      # refused outright: certainly not sent
 
 
 if __name__ == "__main__":
