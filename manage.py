@@ -1,0 +1,144 @@
+"""The "manage" process: a person makes, lists and cancels subroutines by text.
+
+    {"type": "manage"}
+
+One model call reads the text. The model either picks a tool (schedule, cancel or show) or says
+the text isn't about any of that; then this process says nothing, and textbot answers the text
+as ordinary chat. The model only chooses the tool and fills in its arguments. Everything it
+asks for is checked here before anything is made, and the reply is written here, not by the model.
+"""
+from datetime import date, datetime, timedelta
+
+import orchestra
+import triggers
+
+MOST = 20         # subroutines one person can have at a time
+LABEL = 60        # characters of a subroutine's label
+AHEAD = 8         # how many coming days the model is shown, so it needn't work out dates itself
+
+SYSTEM = """You sort one text message that a person sent to their assistant. Decide whether it asks for one of these:
+- to be reminded of something, or texted something, later (once or on a schedule): call schedule
+- to cancel or stop one of their scheduled texts listed below: call cancel with its number
+- to see their scheduled texts: call show
+If it asks for none of these, answer with the single word: no. Never answer the message itself.
+A request for a new scheduled text gets a schedule call even if it looks like one they already have.
+
+Now: {now}.
+The coming days: {days}.
+Their scheduled texts:
+{mine}"""
+
+TOOLS = [
+    {"type": "function", "function": {
+        "name": "schedule",
+        "description": "Set up a text message to be sent later, once or on a repeating schedule.",
+        "parameters": {"type": "object", "required": ["repeat", "time", "label"], "properties": {
+            "repeat": {"type": "string", "enum": ["once", "daily", "weekly"]},
+            "date": {"type": "string", "description": "For once: the day, as YYYY-MM-DD."},
+            "time": {"type": "string", "description": "The time of day, 24-hour, as HH:MM."},
+            "days": {"type": "array", "items": {"type": "string", "enum": triggers.DAYS},
+                     "description": "For weekly: which days of the week."},
+            "say": {"type": "string", "description": "The exact words to send, when the message is the same every "
+                                                     "time, like 'Reminder: buy groceries'. Give say or write, not both."},
+            "write": {"type": "string", "description": "What to write fresh each time, when the message needs new "
+                                                       "information, like 'the weather forecast for New York City'."},
+            "label": {"type": "string", "description": "A few words that name it, like 'buy groceries'."}}}}},
+    {"type": "function", "function": {
+        "name": "cancel", "description": "Remove one of the person's scheduled texts.",
+        "parameters": {"type": "object", "required": ["id"], "properties": {"id": {"type": "integer"}}}}},
+    {"type": "function", "function": {
+        "name": "show", "description": "List the person's scheduled texts.",
+        "parameters": {"type": "object", "properties": {}}}},
+]
+
+
+def manage(config, event, engine):
+    now, mine = engine.now(), engine.book.mine(event.sender)
+    system = SYSTEM.format(
+        now=now.strftime("%A %Y-%m-%d %H:%M"),
+        days=", ".join((now + timedelta(days=i)).strftime("%a %Y-%m-%d") for i in range(AHEAD)),
+        mine="\n".join(line(sub) for sub in mine) or "none")
+    message = engine.chat([{"role": "system", "content": system}, {"role": "user", "content": event.text}],
+                          tools=TOOLS, note={"for": "manage"})
+    replies = [ACTIONS[name](arguments, event, engine) for _, name, arguments in orchestra.calls(message) if name in ACTIONS]
+    return "\n".join(replies) or None
+
+
+def line(sub):
+    return f'#{sub["id"]} {sub["label"]}: {triggers.describe(sub["trigger"])}'
+
+
+def listing(event, engine):
+    mine = engine.book.mine(event.sender)
+    if not mine:
+        return "You have no subroutines."
+    stopped = "\nThey're stopped. Text START to get them again." if event.sender in engine.book.stopped else ""
+    return "Your subroutines:\n" + "\n".join(line(sub) for sub in mine) + stopped
+
+
+def when(arguments, now):
+    """The trigger the model asked for. Raises ValueError, in words for the person, if it can't work."""
+    try:
+        clock = datetime.strptime(str(arguments.get("time")), "%H:%M").time()
+    except ValueError:
+        raise ValueError("I need a time, like 9 pm.") from None
+    repeat = arguments.get("repeat")
+    if repeat == "once":
+        try:
+            day = date.fromisoformat(arguments["date"]) if arguments.get("date") else None
+        except (ValueError, TypeError):
+            raise ValueError("I couldn't tell which day you meant.") from None
+        at = datetime.combine(day or now.date(), clock)
+        if day is None and at <= now:
+            at += timedelta(days=1)      # "at 10 pm", said after 10 pm, means tomorrow
+        if at <= now:
+            raise ValueError("that time has already passed.")
+        return {"type": "once", "at": at.isoformat(timespec="minutes")}
+    if repeat == "daily":
+        return {"type": "daily", "at": f"{clock:%H:%M}"}
+    if repeat == "weekly":
+        days = [day for day in triggers.DAYS if day in (arguments.get("days") or [])]
+        if not days:
+            raise ValueError("I need to know which days.")
+        return {"type": "daily", "at": f"{clock:%H:%M}", "days": days}
+    raise ValueError("I couldn't tell when you want it.")
+
+
+def what(arguments):
+    """The process the model asked for, and a label. Fresh writing wins if it gave both."""
+    say, write = (str(arguments.get(key) or "").strip() for key in ("say", "write"))
+    if write:
+        process = {"type": "ask", "prompt": write}
+    elif say:
+        process = {"type": "template", "text": say.replace("{", "{{").replace("}", "}}")}   # braces are the template's own marks
+    else:
+        raise ValueError("I couldn't tell what to send.")
+    return process, (str(arguments.get("label") or "").strip() or say or write)[:LABEL]
+
+
+def schedule(arguments, event, engine):
+    try:
+        trigger = when(arguments, engine.now())
+        process, label = what(arguments)
+        if len(engine.book.mine(event.sender)) >= MOST:
+            raise ValueError(f"you already have {MOST}. Cancel one first.")
+    except ValueError as e:
+        return f"I couldn't set that up: {e}"
+    # Made by text, it texts back the person who asked. Made from the command line, it prints.
+    output = {"type": "textbot", "to": event.sender} if event.source == "textbot" else {"type": "print"}
+    sub = engine.make(event.sender, label, {"trigger": trigger, "process": process, "output": output})
+    return f'Set #{sub["id"]}: "{label}", {triggers.describe(trigger)}. To remove it, text: cancel #{sub["id"]}'
+
+
+def cancel(arguments, event, engine):
+    sub = engine.cancel(event.sender, arguments.get("id"))
+    if not sub:
+        return f"You have no #{arguments.get('id')}. " + listing(event, engine)
+    return f'Cancelled #{sub["id"]}: "{sub["label"]}".'
+
+
+def show(arguments, event, engine):
+    return listing(event, engine)
+
+
+ACTIONS = {"schedule": schedule, "cancel": cancel, "show": show}

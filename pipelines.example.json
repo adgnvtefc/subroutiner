@@ -8,10 +8,10 @@
       "output": {"type": "print"}
     },
     {
-      "name": "echo",
+      "name": "by-cli",
       "trigger": {"type": "message", "source": "cli"},
-      "process": {"type": "template", "text": "{time} you said: {text}"},
-      "output": {"type": "print"}
+      "process": {"type": "manage"},
+      "output": {"type": "reply"}
     }
   ]
 }
