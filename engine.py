@@ -27,6 +27,7 @@ from book import Book
 
 LATE_MINUTES = 5       # a run later than this says so in its text
 GRACE_MINUTES = 60     # a repeating pipeline missed by more than this is skipped until its next time
+TRIES = 3              # a timed run that fails is tried again on the next minute, this many times in all
 STUCK = timedelta(minutes=10)   # a text waiting this long in the outbox is reported by /health
 STOPPED = "Stopped. I won't text you anything until you text START."
 STARTED = "Started again."
@@ -130,6 +131,7 @@ class Engine:
             sub = self.book.remove(owner, sub_id)
             if sub:
                 self.texted.pop(sub["id"], None)
+                self.status.forget(f"#{sub['id']}")
             return sub
 
     # Handling events
@@ -157,6 +159,7 @@ class Engine:
         Late is normal after the Mac slept or the engine was down. A one-time pipeline always runs,
         however late. A repeating one runs if it's within GRACE_MINUTES of a time it was due;
         anything older is skipped, so a week off doesn't send a week of forecasts.
+        A run that fails (the model is down, say) is tried again on the next minute, up to TRIES times.
         """
         due = pipeline.state.get("next")
         if not due or pipeline.to in self.book.stopped or datetime.fromisoformat(due) > event.at:
@@ -165,6 +168,7 @@ class Engine:
         following = triggers.next_time(pipeline.trigger, latest)
         while following and following <= event.at:
             latest, following = following, triggers.next_time(pipeline.trigger, following)
+        # Its next time is moved on before it runs, and saved with its text: stopping mid-run can't run it twice.
         set_next(pipeline, following)
         late = int((event.at - latest).total_seconds() // 60)
         if pipeline.trigger["type"] in triggers.REPEATING and late > GRACE_MINUTES:
@@ -172,10 +176,18 @@ class Engine:
             self.saved(pipeline)
             return
         note = f"(Late: this was due {latest.strftime('%a')} {triggers.clock_time(latest)}.) " if late > LATE_MINUTES else ""
-        self.run(pipeline, event, note)
+        tries = pipeline.state.pop("tries", 0) + 1
+        if not self.run(pipeline, event, note):
+            if tries < TRIES:
+                pipeline.state.update(next=stamp(latest), tries=tries)     # due again on the next minute
+                pipeline.state.pop("done", None)
+            elif pipeline.state.get("done"):
+                self.status.forget(pipeline.name)     # it will never run again, so it can't be "failing" for ever
+            self.saved(pipeline)
 
     def run(self, pipeline, event, note=""):
-        """process -> output, once. A failure is recorded and reported by /health; it stops nothing else."""
+        """process -> output, once. A failure is recorded and reported by /health; it stops nothing else.
+        Returns whether it worked."""
         self.status.started(pipeline.name)
         started, last = self.now(), {"ok": True}
         try:
@@ -189,6 +201,7 @@ class Engine:
         pipeline.state.update(last=last, runs=pipeline.state.get("runs", 0) + 1)
         self.status.ran(pipeline.name, last["ok"])
         self.saved(pipeline)
+        return last["ok"]
 
     def saved(self, pipeline):
         if pipeline.texted:
@@ -213,7 +226,9 @@ class Engine:
         with self.book.lock:
             stuck = [i for i in self.book.outbox
                      if i["to"] not in self.book.stopped and now - datetime.fromisoformat(i["at"]) > STUCK]
-        return self.status.report([f"{len(stuck)} text(s) stuck in the outbox"] if stuck else [])
+            refused = self.book.recent and self.book.recent[-1]["result"] not in ("sent", "unknown") and self.book.recent[-1]["result"]
+        return self.status.report(([f"{len(stuck)} text(s) stuck in the outbox"] if stuck else [])
+                                  + ([f"the last text wasn't sent: {refused}"] if refused else []))
 
     def snapshot(self):
         """What GET /api/status answers: every subroutine and where it is. Times are milliseconds since 1970."""

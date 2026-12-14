@@ -77,6 +77,7 @@ class TestTriggers(unittest.TestCase):
         self.assertEqual(triggers.describe(DAILY), "every day at 8:00 AM")
         self.assertEqual(triggers.describe({"type": "daily", "at": "17:05", "days": ["fri", "mon"]}), "every Mon, Fri at 5:05 PM")
         self.assertEqual(triggers.describe({"type": "once", "at": "2026-12-15T22:00"}), "on Tue Dec 15 at 10:00 PM")
+        self.assertEqual(triggers.describe({"type": "daily", "at": "07:30", "days": ["fri", "thu", "wed", "tue", "mon"]}), "every weekday at 7:30 AM")
 
 
 class TestLateAndMissed(unittest.TestCase):

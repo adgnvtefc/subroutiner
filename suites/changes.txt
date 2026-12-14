@@ -1,0 +1,4 @@
+# Every test and helper file added or changed through `hotel add`, `hotel edit` and
+# `hotel helpers`, oldest first.
+# when | what | suite/test | why
+2026-12-14 02:56 | added  | end-to-end/texted-reminder | The unit tests fake the clock, the model and the send; nothing yet proved the real program, its web server, its files and its minute clock work together.

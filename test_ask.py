@@ -6,6 +6,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
+import engine
 import orchestra
 import tools
 from fakes import World, record, says, tool
@@ -45,6 +46,33 @@ class TestAsk(unittest.TestCase):
             self.assertEqual(sent(world), [])
             self.assertEqual(world.engine.snapshot()["subroutines"][0]["last"]["error"], "ValueError")
             self.assertIn("failed on their last run", world.engine.health())
+
+    def test_a_failed_run_is_tried_again_on_the_next_minutes_then_given_up_for_the_day(self):
+        down = OSError("the model server isn't answering")
+        world = World(FORECAST, says=[down, says("Rain today.")])
+        world.clock(MORNING)
+        self.assertEqual(sent(world), [])
+        world.clock(minutes=1)
+        self.assertEqual(sent(world), ["Rain today."])               # the second try worked
+        self.assertEqual(world.engine.health(), "ok")
+        world.clock(minutes=1)
+        self.assertEqual(len(world.asked), 2)                        # and it isn't run a third time
+
+        world = World(FORECAST, says=[down] * 5)
+        for _ in range(5):
+            world.clock(MORNING if not world.asked else None, minutes=1 if world.asked else 0)
+        self.assertEqual(len(world.asked), 3)                        # three tries, then it waits for tomorrow
+        row = world.engine.snapshot()["subroutines"][0]
+        self.assertEqual((row["stage"], row["trigger"]["next"]), ("waiting", engine.millis(datetime(2026, 12, 16, 8, 0))))
+
+    def test_a_one_time_run_that_keeps_failing_ends_as_failed_and_stops_being_reported(self):
+        once = record("fact", {"type": "once", "at": "2026-12-15T08:00"}, {"type": "ask", "prompt": "a fun fact"})
+        world = World(once, says=[OSError("down")] * 3)
+        for minute in range(4):
+            world.clock(datetime(2026, 12, 15, 8, minute))
+        row = world.engine.snapshot()["subroutines"][0]
+        self.assertEqual((len(world.asked), row["stage"], row["last"]["ok"]), (3, "done", False))
+        self.assertEqual(world.engine.health(), "ok")
 
 
 FOUND = {"results": [{"name": "New York", "admin1": "New York", "country": "United States", "latitude": 40.7, "longitude": -74.0}]}

@@ -52,6 +52,7 @@ class TestOutbox(unittest.TestCase):
         world.clock(minutes=1)
         self.assertEqual(len(world.texts), 1)
         self.assertEqual(world.engine.snapshot()["recent"][0]["result"], "unknown contact")
+        self.assertEqual(world.engine.health(), "issues: the last text wasn't sent: unknown contact")
 
     def test_stopping_mid_send_never_sends_twice(self):
         path = Path(tempfile.mkdtemp()) / "book.json"

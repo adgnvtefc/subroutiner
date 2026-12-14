@@ -1,0 +1,5 @@
+description = "The real engine program works end to end: it's started on its own port with a stand-in model and a stand-in textbot, and the real clock."
+tier = "full"
+
+# The tests are the folders beside this file, each added with `hotel add` (see ../changes.txt).
+# They start and stop the engine themselves, on a port and in a folder made for that run.

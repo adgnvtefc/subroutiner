@@ -4,11 +4,13 @@ To add one: write a class that is made with (its config, the pipeline's name, th
 has send(self, text, event), and add it to OUTPUTS.
 """
 import json
+import os
 import urllib.error
 import urllib.request
 from datetime import timedelta
 
-NOTIFY = "http://127.0.0.1:8765/notify"   # textbot's notify service: the only way a text leaves
+# textbot's notify service: the only way a text leaves. (NOTIFY_URL points tests at a fake one.)
+NOTIFY = os.environ.get("NOTIFY_URL", "http://127.0.0.1:8765/notify")
 MAX_TEXT = 300                            # notify's limit per text
 WAIT = timedelta(seconds=300)             # notify sends a person one text per 5 minutes
 SENT = 200

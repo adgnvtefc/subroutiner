@@ -32,6 +32,11 @@ class Status:
             self.last_beat = self.now()     # the clock waits while it runs a pipeline, so a finished run counts as a beat
             (self.failing.discard if ok else self.failing.add)(pipeline)
 
+    def forget(self, pipeline):
+        """A pipeline that's gone or finished is no longer failing."""
+        with self.lock:
+            self.failing.discard(pipeline)
+
     def report(self, more=()):
         """`more` is any other issues to report (the engine adds texts stuck in the outbox)."""
         with self.lock:

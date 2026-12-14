@@ -38,7 +38,10 @@ class World:
 
     def chat(self, messages, tools=None, note=None):
         self.asked.append((messages, tools))
-        return self.says.pop(0)
+        answer = self.says.pop(0)
+        if isinstance(answer, Exception):      # the model call fails
+            raise answer
+        return answer
 
     def post(self, to, text):
         self.texts.append((to, text))

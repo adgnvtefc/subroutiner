@@ -1,46 +1,123 @@
 # subroutiner
 
-Runs subroutines: pipelines of **trigger → process → output**, fed by inputs.
+Runs subroutines: pipelines of **trigger → process → output**, fed by inputs. A subroutine can be
+written in the pipeline file, or made by texting the bot:
 
-- `inputs.py`: where events come from (`clock`: every minute; `cli`: lines typed into the running engine)
-- `engine.py`: loads the pipeline file and runs every pipeline whose trigger matches an event
-- `outputs.py`: where text goes (`print` only, for now)
-- `health.py`: `GET /health` for monitor-hub
-- `pipelines.example.json`: two example pipelines
+> remind me at 10 pm tomorrow to buy groceries
+> text me every morning at 8 am the weather forecast for new york city
+> what do i have scheduled · cancel #2 · STOP
+
+| File | Its job |
+|---|---|
+| `engine.py` | Loads the pipelines and runs each one whose trigger matches an event. Start here. |
+| `inputs.py` | Where events come from: `clock` (every minute), `cli` (typed lines), `textbot` (texts people send the bot). |
+| `triggers.py` | When a pipeline runs: `message`, `once` (a date and time), `daily` (a time, on some or all days). |
+| `manage.py` | The `manage` process: reads one text with the model and makes, lists or cancels the sender's subroutines. |
+| `ask.py`, `tools.py` | The `ask` process: the model writes the text each run, and may use a tool (`weather`). |
+| `outputs.py` | Where text goes: `print`, `reply` (back to the sender), `textbot` (a text, through the outbox). |
+| `book.py` | What's kept between runs, in `book.json`: texted subroutines, the outbox, who said STOP. |
+| `orchestra.py` | The one place a model is called, through orchestra's gateway. |
+| `web.py`, `health.py`, `env.py` | The local web server, `/health`, and reading `KEY=value` files. |
+| `link_textbot.py` | One-time set-up of the link with textbot. |
 
 ## Run
 
 ```bash
 python3 engine.py pipelines.example.json
-python3 -m unittest
 ```
 
-Python 3.9 standard library only.
-
-As a service (starts at login, restarts if it stops):
+Then type `remind me in 2 minutes to stretch`. Python 3.9 standard library only.
 
 ```bash
-./launchd/install.sh
+hotel test
 ```
 
-## Port and health
+runs the lint and the unit tests (`python3 -m unittest`); `hotel test --full` adds the end-to-end
+test, which starts the real program with a stand-in model and textbot (about a minute).
 
-`PORT` (default 8796), on 127.0.0.1 only: nothing off this Mac can reach it, so it's not on the
-tailnet either. `GET /health` answers `ok`, or `issues: clock fell behind` (no clock event for
-2 minutes) or `issues: N pipeline(s) failed on their last run`. It gives counts only, never names.
-Registered on monitor-hub (`SERVICES` in `~/projects/monitor-hub/src/server.js`).
+As a service (starts at login, restarts if it stops): `./launchd/install.sh`
+
+## How a text becomes a subroutine
+
+1. textbot's chatbot offers each text from someone it answers to the engine first:
+   `POST /message {"from": name, "text": …}`. The engine answers `{"reply": text}` if a pipeline
+   took it (textbot sends that reply) or `{"reply": null}` (textbot's chat model answers as before).
+2. The `by-text` pipeline takes it if the sender is in its `from` list: its `manage` process makes
+   one model call with three tools, `schedule`, `cancel` and `show`. No tool call means it wasn't
+   about subroutines.
+3. Code, not the model, checks the date and time, writes the reply ("Set #1: …"), and adds the
+   subroutine to `book.json`: a `once` or `daily` trigger, a `template` (fixed words) or `ask`
+   (the model writes it each time) process, and a `textbot` output to the person who asked.
+4. When its minute comes, its text goes into the outbox and from there to textbot's notify
+   service, the only way a text leaves.
+
+`STOP` and `START` are handled by the engine with no model: STOP holds every subroutine and
+queued text for that person until they text START.
+
+## Port, health and API
+
+`PORT` (default 8796), on 127.0.0.1 only.
+
+- `GET /health`: `ok`, or `issues: …` (the clock fell behind, a run has been going over 10 minutes,
+  N pipelines failed on their last run, texts stuck in the outbox, the last text wasn't sent).
+  Counts only. Registered on monitor-hub.
+- `GET /api/status`: every subroutine and where it is (`waiting`, `processing`, `sending`, `done`,
+  `stopped`), the outbox, and the last 30 sends (who and when, never the words). monitor-hub's
+  subroutiner page draws this.
+- `POST /message`: for textbot only; needs the shared token.
 
 ## Data
 
-`~/.subroutiner/` (owner-only): `pipelines.json`, the live pipelines (install copies the example
-the first time only), and `engine.log`, where the `print` output and errors go.
+`~/.subroutiner/` (owner-only):
 
-## Not yet
+- `pipelines.json`: the hand-written pipelines and which inputs are on.
+- `book.json`: texted subroutines, the outbox, who said STOP. It holds what people asked to be reminded of.
+- `env`: `TEXTBOT_TOKEN`, the token shared with textbot.
+- `engine.log`: `print` output and errors.
 
-No catseye events, no textbot or orchestra.
+## Linking to textbot
+
+```bash
+python3 link_textbot.py NAME
+```
+
+`NAME` is what textbot calls the person under `"chat"` in its `contacts.json`. It makes one token
+and puts it in textbot's `.env` (`NOTIFY_TOKEN_SUBROUTINER`) and `~/.subroutiner/env`, lists the
+person under `"subroutiner"` in textbot's contacts, and adds the `textbot` input and the `by-text`
+pipeline to `~/.subroutiner/pipelines.json`. It prints no number and no token. Then restart
+textbot (notify and the chatbot) and the engine. Only people in `by-text`'s `from` list can make
+subroutines, and each can only see, cancel and be texted by their own.
+
+## Rules it keeps
+
+- **A text is never sent twice.** A subroutine's next time is moved on, and its text queued, in one
+  save before anything is sent; a text is marked "sending" before the send. If the engine stops
+  mid-send, that text is marked "unknown" and not sent again.
+- **Missed times.** A one-time subroutine always runs, marked "(Late: …)" if over 5 minutes late.
+  A repeating one runs if under an hour late; older ones are skipped, so a week off doesn't send a
+  week of forecasts.
+- **A failed run** (the model is down) is tried again on the next two minutes, then waits for its
+  next time. Nothing is texted about the failure; `/health` and the page show it.
+- **textbot's limits apply.** One text per person per 5 minutes, 300 characters. The outbox waits
+  out the 5 minutes; longer text is cut with "…".
+- **A cut-off model reply is never used**, so the model's unfinished thinking can't be texted.
+- At most 20 subroutines per person.
 
 ## Exceptions and flags
 
-- Missed minutes (the Mac asleep, or the engine down) are skipped, with no catch-up yet.
-- Nothing is remembered between runs.
+- **Every text from someone in `from` costs one extra model call** (about 2 s) before the chat
+  model answers, and orchestra records it under the app `subroutiner`. Set `ORCHESTRA_URL` to
+  `http://127.0.0.1:8001/subroutiner/ephemeral/v1` to keep nothing.
+- **Open-Meteo** (`tools.py`): the `weather` tool sends the place name to api.open-meteo.com, with
+  no key. It's a dependency not yet agreed.
+- **No catseye events** yet.
+- **One text only.** The engine can't ask a follow-up question ("what time?"); it replies with
+  what's missing and the person texts again in full.
+- **The chat model can still claim it set a reminder** when `manage` said the text wasn't one.
+  Only a "Set #N" reply means something was set.
+- **`/api/status` has no token**: any program on this Mac can read the labels ("buy groceries"),
+  and monitor-hub shows them to the tailnet.
+- No quiet hours; queued texts never expire (a text held by STOP goes out on START, however late).
+- Hand-written pipelines keep nothing between runs: one missed while the engine was down is skipped.
 - Under launchd there is no terminal, so the `cli` input ends at once.
+- The engine reads the model's key from `~/projects/harness/.env`.

@@ -7,6 +7,7 @@
 from datetime import datetime, timedelta
 
 DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]   # in datetime.weekday() order
+WEEKDAYS = DAYS[:5]
 TIMED = ("once", "daily")
 REPEATING = ("daily",)
 
@@ -66,7 +67,7 @@ def describe(config):
         at = datetime.fromisoformat(config["at"])
         return f"on {at.strftime('%a %b')} {at.day} at {clock_time(at)}"
     if config["type"] == "daily":
-        days = config.get("days")
-        which = "day" if not days or len(days) == len(DAYS) else ", ".join(d.capitalize() for d in DAYS if d in days)
+        days = [d for d in DAYS if d in (config.get("days") or DAYS)]
+        which = "day" if days == DAYS else "weekday" if days == WEEKDAYS else ", ".join(d.capitalize() for d in days)
         return f"every {which} at {clock_time(datetime.strptime(config['at'], '%H:%M'))}"
     return f"when a message arrives from {config['source']}"
