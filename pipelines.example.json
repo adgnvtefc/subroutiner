@@ -1,0 +1,17 @@
+{
+  "inputs": ["clock", "cli"],
+  "pipelines": [
+    {
+      "name": "workout",
+      "trigger": {"type": "daily", "at": "08:00"},
+      "process": {"type": "template", "text": "Time to work out."},
+      "output": {"type": "print"}
+    },
+    {
+      "name": "echo",
+      "trigger": {"type": "message", "source": "cli"},
+      "process": {"type": "template", "text": "{time} you said: {text}"},
+      "output": {"type": "print"}
+    }
+  ]
+}
