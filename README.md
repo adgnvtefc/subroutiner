@@ -130,8 +130,9 @@ subroutines, and each can only see, cancel and be texted by their own.
 - **No catseye events** yet.
 - **One text only.** The engine can't ask a follow-up question ("what time?"); it replies with
   what's missing and the person texts again in full.
-- **The chat model can still claim it set a reminder** when `manage` said the text wasn't one.
-  Only a "Set #N" reply means something was set.
+- **A reminder the parser misses goes to the chat model.** textbot tells that model it can't set
+  reminders and must say so (`NO_REMINDERS` in textbot's `bot.py`); without that note the local
+  model was seen writing a fake "Set #2" reply. Only a reply from the engine means something was set.
 - **`/api/status` has no token**: any program on this Mac can read the labels ("buy groceries"),
   and monitor-hub shows them to the tailnet.
 - No quiet hours; queued texts never expire (a text held by STOP goes out on START, however late).
