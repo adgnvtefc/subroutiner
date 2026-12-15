@@ -2,12 +2,12 @@
 
     GET  /               the page: sign in, your subroutines, and what you can set up (the files in web/)
     GET  /health         "ok" or "issues: ...", for monitor-hub
-    GET  /api/status     every subroutine and where it is, for monitor-hub's page
     GET  /api/kinds      the kinds of subroutine there are, in plain words
-    GET  /api/me         the signed-in person's own subroutines (needs their sign-in token)
+    GET  /api/me         the signed-in person's own reminders (needs their sign-in token)
     POST /api/sign-in    {"number", "password"} -> {"token"}
     POST /api/sign-out   ends that sign-in
-    POST /message        a text offered by textbot (needs the token the engine shares with textbot)
+    POST /message        a text someone sent (needs the token the engine shares with textbot, or this run's own)
+    POST /tool           the agent using a tool, passed on from orchestra (needs this run's own token)
 """
 import hmac
 import json
@@ -94,13 +94,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(OK, {})
         if self.path not in site.posts:
             return self.answer(NOT_FOUND, {"error": "not found"})
-        # compare_digest takes the same time wherever the first difference is, so timing can't leak the token.
-        if not site.token or not hmac.compare_digest(self.bearer().encode(), site.token.encode()):
+        tokens, respond = site.posts[self.path]
+        # compare_digest takes the same time wherever the first difference is, so timing can't leak a token.
+        if not any(token and hmac.compare_digest(self.bearer().encode(), token.encode()) for token in tokens):
             return self.answer(UNAUTHORIZED, {"error": "bad token"})
         data = self.body()
         if data is None:
             return self.answer(BAD_REQUEST, {"error": "send a JSON object"})
-        return self.answer(*site.posts[self.path](data))
+        return self.answer(*respond(data))
 
     def sign_in(self, page):
         data = self.body()
@@ -141,18 +142,18 @@ class Site:
     """Everything the handler answers from."""
     gets: dict
     posts: dict
-    token: str
     page: Optional[Page]
 
 
-def serve(port, gets, posts=None, token="", page=None):
+def serve(port, gets, posts=None, page=None):
     """Answer on 127.0.0.1:port, in a background thread.
 
     `gets`: {path: function() -> text or a dict (sent as JSON)}. Anyone on this Mac can ask.
-    `posts`: {path: function(data) -> (status, dict)}. Each needs "Authorization: Bearer <token>".
+    `posts`: {path: (tokens, function(data) -> (status, dict))}. A request needs
+    "Authorization: Bearer <one of that path's tokens>".
     `page`: a Page. With it, the page is served and people can sign in.
     """
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    server.site = Site(gets, posts or {}, token, page)
+    server.site = Site(gets, posts or {}, page)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server

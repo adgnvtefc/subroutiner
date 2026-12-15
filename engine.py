@@ -1,388 +1,248 @@
-"""The subroutine engine: takes events from inputs and runs every pipeline an event is for.
+"""subroutiner's engine: it keeps people's reminders, and texts each one when its time comes.
 
-    input (clock, cli, textbot) -> Event -> pipeline: trigger -> process -> output (print, reply, textbot)
+Usage: python3 engine.py ~/.subroutiner        (the folder its files are kept in)
 
-A subroutine is one pipeline. There are two ways to make one: write it by hand in a JSON file
-(see pipelines.example.json), or text for it (the "manage" process, which keeps it in the book).
-However it was made it runs the same way, and where it is, is saved in the book after every run.
-Run: python3 engine.py pipelines.example.json   (PORT sets the web port; default 8796)
+    every minute     sends every reminder entry that is due (tick)
+    POST /message    a text someone sent, handed over by textbot or say.py (incoming.py decides where it goes)
+    POST /tool       the agent using one of its tools, passed on from orchestra by tools.py
+    GET  /           the page: sign in and see your own reminders (web.py, web/)
+    GET  /health     "ok" or "issues: ...", for monitor-hub
+
+A reminder is made in a conversation with the "reminders" agent, which orchestra runs in the
+person's own symphony: one session per reminder. The agent can only ask for four things (the
+tools below), and the engine checks every one: the agent never touches the book itself.
 """
 import json
 import os
+import secrets
 import sys
-import threading
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
-import ask
 import catseye
 import env
-import health
-import inputs
-import manage
+import incoming
 import orchestra
-import outputs
-import tools
-import triggers
+import reminder
+import textbot
 import web
 from accounts import Accounts
 from book import Book
 
-LATE_MINUTES = 5       # a run later than this says so in its text
-GRACE_MINUTES = 60     # a repeating pipeline missed by more than this is skipped until its next time
-TRIES = 3              # a timed run that fails is tried again on the next minute, this many times in all
-STUCK = timedelta(minutes=10)   # a text waiting this long in the outbox is reported by /health
-GAVE_UP = 'I couldn\'t write your text "{label}": something kept going wrong. It was due now and won\'t be tried again.'
-STOPPED = "Stopped. I won't text you anything until you text START."
-STARTED = "Started again."
-
-
-# Processes: turn the event into the text to send. None means there's nothing to say.
-
-def template(config, event, engine):
-    """{"type": "template", "text": "You said: {text}"}: fixed text; {time}, {text}, {source} are filled in."""
-    return config["text"].format(time=event.at.strftime("%H:%M"), text=event.text, source=event.source)
-
-
-PROCESSES = {"template": template, "ask": ask.ask, "manage": manage.manage}
-# Each process in plain words, for the engine's page.
-ABOUT = {"template": "Fixed words, the same every time.",
-         "ask": "The model writes the words fresh on every run. It can look up the weather.",
-         "manage": "Reads a text someone sent, and sets up, lists or cancels their subroutines."}
-
-
-def kinds():
-    """What GET /api/kinds answers: what a person can ask for by text, and the parts every pipeline is made of."""
-    return {"by_text": manage.KINDS, "commands": manage.COMMANDS,
-            "parts": {"trigger": triggers.ABOUT, "process": ABOUT, "output": outputs.ABOUT}}
-
-
-class Pipeline:
-    def __init__(self, name, record, output):
-        self.name = name
-        self.record = record          # its definition: an entry of the pipeline file, or a subroutine in the book
-        self.trigger = record["trigger"]    # e.g. {"type": "daily", "at": "08:00"}
-        self.process = record["process"]
-        self.output = output                # an output object with send(text, event)
-        self.state = record.setdefault("state", {})   # where it is: its next time, how many runs, the last one. Saved in the book.
-        self.texted = "id" in record        # made by text (so it has a number and its owner can cancel it by text)
-
-    @property
-    def to(self):
-        """The person its texts go to, if it texts anyone."""
-        return self.record["output"].get("to")
-
-
-def stamp(at):
-    return at.isoformat(timespec="minutes")
-
-
-def millis(at):
-    """A time as milliseconds since 1970, which is what a web page wants. `at` is a datetime or its text."""
-    if not at:
-        return None
-    return int((datetime.fromisoformat(at) if isinstance(at, str) else at).timestamp() * 1000)
-
-
-def set_next(pipeline, due):
-    """Note when a timed pipeline is next due. None means never again: it's done."""
-    if due:
-        pipeline.state["next"] = stamp(due)
-    else:
-        pipeline.state.update(next=None, done=True)
+LATE = timedelta(minutes=60)    # a text this late isn't sent at all (the Mac was asleep, or textbot was down)
+RECENT = 600                    # seconds a failure stays in /health
+BEHIND = 150                    # seconds without a tick before /health says the clock fell behind
+KEPT = 5                        # how many sent texts a reminder remembers
 
 
 class Engine:
-    def __init__(self, book, status, post=None, chat=orchestra.chat, now=datetime.now):
-        self.book = book          # what's remembered between runs
-        self.report = lambda name, data: None    # report(name, data) tells catseye something happened. main() sets the real one.
-        self.status = status      # what /health reports
-        self.post = post          # post(to, text): the real send, through textbot notify
-        self.chat = chat          # chat(messages, tools, note): a model call, through orchestra
-        self.use_tool = tools.run
-        self.now = now
-        self.output_types = outputs.OUTPUTS
-        self.fixed = []           # pipelines from the pipeline file
-        self.texted = {}          # id -> pipeline, for the subroutines in the book
+    def __init__(self, book, send=None, asks=orchestra, now=datetime.now):
+        """`send(to, text, note)` texts a person (textbot.sender), or None when the engine isn't
+        linked to textbot. `asks` is how it reaches orchestra. `now` is the clock (tests set it)."""
+        self.book, self.send, self.orchestra, self.now = book, send, asks, now
+        self.report = lambda name, data: None   # tells catseye that something happened; main() sets the real one
+        self.acts = {}        # session -> the tools the agent used in the turn that is running
+        self.troubles = {}    # what failed lately -> when, for /health
+        self.beat = time.time()
+        with book.lock:       # a text that was on its way out when the engine last stopped may have gone: never resend it
+            for r in book.data["reminders"]:
+                for entry in r["entries"]:
+                    if "sending" in entry:
+                        entry["last"] = entry.pop("sending")
+            book.save()
 
-    def pipelines(self):
-        with self.book.lock:     # a text can add or cancel one while the clock is going through them
-            return self.fixed + list(self.texted.values())
+    # ---- the agent's four tools -------------------------------------------------------------
 
-    # Building pipelines
-
-    def load(self, config):
-        """Build the pipelines from the file's contents, and the ones the book remembers."""
-        for name in config["inputs"]:
-            if name not in inputs.INPUTS:
-                raise ValueError(f"unknown input {name!r}")
-        names = [record["name"] for record in config["pipelines"]]
-        for name in names:
-            if name.startswith("#") or names.count(name) > 1:
-                raise ValueError(f"pipeline {name!r}: each needs its own name, and one that doesn't start with # (those are made by text)")
-        for record in config["pipelines"]:      # its state lives in the book, like a texted one's
-            record["state"] = self.book.state_of(record["name"], record["trigger"])
-        self.fixed = [self.build(record["name"], record) for record in config["pipelines"]]
-        self.texted = {sub["id"]: self.build(f"#{sub['id']}", sub) for sub in self.book.subroutines}
-        self.book.keep_states(names)            # also saves the first times build() worked out
-
-    def build(self, name, record):
-        """One pipeline from its definition. Fails on anything that can't work, naming the pipeline."""
-        for part, known in (("process", PROCESSES), ("output", self.output_types)):
-            if record[part].get("type") not in known:
-                raise ValueError(f"pipeline {name!r}: unknown {part} type {record[part].get('type')!r}")
-        try:
-            triggers.check(record["trigger"])
-        except ValueError as e:
-            raise ValueError(f"pipeline {name!r}: {e}") from e
-        pipeline = Pipeline(name, record, self.output_types[record["output"]["type"]](record["output"], name, self.book))
-        if pipeline.trigger["type"] in triggers.TIMED and "next" not in pipeline.state:
-            set_next(pipeline, triggers.next_time(pipeline.trigger, self.now()))
-        return pipeline
-
-    def make(self, owner, label, parts):
-        """A new subroutine made by text: remembered in the book, and running from now."""
+    def tool(self, session, person, name, arguments):
+        """The agent, in `session` of `person`'s symphony, used a tool. Returns what it's told back.
+        The session decides which reminder this is about, and the symphony whose it is; the
+        model chooses neither."""
         with self.book.lock:
-            sub = self.book.add(owner, label, parts)
-            self.texted[sub["id"]] = self.build(f"#{sub['id']}", sub)
-            self.book.save()     # build() worked out its first time
-        self.report("subroutine_made", {"when": parts["trigger"]["type"], "writes": writes(parts["process"])})
-        return sub
-
-    def cancel(self, owner, sub_id):
-        """Drop one of this person's subroutines, and any text from it that's still waiting to go."""
-        with self.book.lock:
-            sub = self.book.remove(owner, sub_id)
-            if sub:
-                self.texted.pop(sub["id"], None)
-                self.book.unqueue(f"#{sub['id']}")
-                self.status.forget(f"#{sub['id']}")
-        if sub:
-            self.report("subroutine_cancelled", {"when": sub["trigger"]["type"]})
-        return sub
-
-    def current(self, pipeline):
-        """Whether this pipeline is still one of ours: a texted one can be cancelled while it runs."""
-        return not pipeline.texted or self.texted.get(pipeline.record["id"]) is pipeline
-
-    # Handling events
-
-    def handle(self, event):
-        """Start every pipeline this event is for. Each input calls this from its own thread."""
-        self.status.saw(event)
-        try:
-            if event.source == "clock":
-                for pipeline in self.pipelines():
-                    self.tick(pipeline, event)
-                if self.post:
-                    outputs.deliver(self.book, self.post, self.now())
-                with self.book.lock:
-                    for sub in self.book.tidy():
-                        self.texted.pop(sub["id"], None)
-            elif not self.stop_or_start(event):
-                for pipeline in self.pipelines():
-                    if pipeline.trigger["type"] == "message" and triggers.message(pipeline.trigger, event):
-                        self.run(pipeline, event)
-        except Exception as e:     # an input's thread must survive anything
-            print(f"engine error on a {event.source} event: {e!r}", file=sys.stderr, flush=True)
-
-    def tick(self, pipeline, event):
-        """Run a timed pipeline if the clock has reached its next time.
-
-        Late is normal after the Mac slept or the engine was down. A one-time pipeline always runs,
-        however late. A repeating one runs if it's within GRACE_MINUTES of a time it was due;
-        anything older is skipped, so a week off doesn't send a week of forecasts.
-
-        Its next time is only moved on at the moment its text is saved (see run), so stopping the
-        engine at any point neither loses a run nor repeats one. A run that fails (the model is
-        down, say) leaves it due, and it's tried again on the next minute, TRIES times in all.
-        """
-        with self.book.lock:
-            due = pipeline.state.get("next")
-            if not due or pipeline.to in self.book.stopped or datetime.fromisoformat(due) > event.at:
-                return
-            latest = datetime.fromisoformat(due)        # the most recent time it was due
-            following = triggers.next_time(pipeline.trigger, latest)
-            while following and following <= event.at:
-                latest, following = following, triggers.next_time(pipeline.trigger, following)
-            late = int((event.at - latest).total_seconds() // 60)
-            if pipeline.trigger["type"] in triggers.REPEATING and late > GRACE_MINUTES:
-                set_next(pipeline, following)
-                pipeline.state["last"] = {"at": stamp(self.now()), "ok": True, "skipped": True}
-                self.book.save()
-                return
-        note = f"(Late: this was due {latest.strftime('%a')} {triggers.clock_time(latest)}.) " if late > LATE_MINUTES else ""
-
-        def move_on():
-            set_next(pipeline, following)
-            pipeline.state.pop("tries", None)
-
-        if self.run(pipeline, event, note, move_on):
-            return
-        with self.book.lock:
-            if not self.current(pipeline):
-                return
-            tries = pipeline.state.get("tries", 0) + 1
-            if tries < TRIES:
-                pipeline.state.update(next=stamp(latest), tries=tries)     # still due: tried again on the next minute
-                pipeline.state.pop("done", None)
-            else:
-                move_on()                                # given up on, for this time
-                if following is None:                    # a one-time pipeline never gets another go, so say so
-                    self.status.forget(pipeline.name)    # it can't be "failing" for ever
-                    if pipeline.to:
-                        self.book.queue(pipeline.to, GAVE_UP.format(label=pipeline.record.get("label", pipeline.name)),
-                                        pipeline.name, stamp(event.at))
+            mine = self.book.by_session(session)
+            try:
+                result = self.use(name, arguments, mine, session, person)
+            except ValueError as wrong:
+                return f"Error: {wrong}"
+            self.acts.setdefault(session, []).append(name)
             self.book.save()
+        return result
 
-    def run(self, pipeline, event, note="", move_on=None):
-        """process -> output, once. A failure is recorded and reported by /health; it stops nothing else.
-        Returns whether it worked.
+    def use(self, name, arguments, mine, session, person):
+        stamp = self.now().isoformat(timespec="minutes")
+        if name == "set_reminder":
+            entries = reminder.check(arguments.get("entries"), self.now())
+            mine = mine or self.book.add(person, session, stamp)
+            mine["draft"], mine["shown"] = entries, False
+            return f"Drafted as reminder #{mine['id']}. The person is now shown exactly what you wrote and asked to reply yes. End your turn."
+        if name == "confirm_reminder":
+            if not mine or not mine["draft"]:
+                raise ValueError("there is no draft to confirm: use set_reminder first")
+            if not mine["shown"]:
+                raise ValueError("the person hasn't seen this draft yet: end your turn, and they will be shown it")
+            # "last" starts at now: an entry never sends for a time before the person said yes to it
+            mine["entries"], mine["draft"], mine["cancelled"] = [dict(e, last=stamp) for e in mine["draft"]], None, False
+            self.report("subroutine_made", {"entries": len(mine["entries"])})
+            return "Set."
+        if name == "cancel_reminder":
+            if not mine:
+                raise ValueError("this conversation has no reminder to cancel")
+            mine["cancelled"], mine["draft"] = True, None
+            self.report("subroutine_cancelled", {})
+            return "Cancelled."
+        if name == "not_about_reminders":
+            return "Understood. The message goes to the ordinary chatbot instead. End your turn."
+        raise ValueError(f"there is no tool {name!r}")
 
-        The process can take a while (a model call), and nothing is locked while it works. Then,
-        in one step that nothing else can cut into: a timed pipeline's next time is moved on
-        (`move_on`), its text is handed to its output, and both are saved in the same write.
-        """
-        self.status.started(pipeline.name)
-        started, last = self.now(), {"ok": True}
+    def did(self, session):
+        """The last thing the agent did with its tools in the turn that just ended, or None."""
+        acts = self.acts.pop(session, [])
+        return acts[-1] if acts else None
+
+    def show(self, mine):
+        """The person is being shown this reminder's draft, so from now on they can say yes to it.
+        The first time, the session is told which reminder it is: the book points at the
+        session, and the session at the reminder."""
+        with self.book.lock:
+            first = not mine.get("linked")
+            mine["shown"] = mine["linked"] = True
+            self.book.save()
+        if first:
+            self.note(mine, f"This session is reminder #{mine['id']} for {mine['owner']}.")
+
+    def note(self, mine, text):
+        """Write a line into the reminder's session in orchestra. If orchestra can't be reached
+        the line is lost, and nothing else is held up by it."""
         try:
-            text = PROCESSES[pipeline.process["type"]](pipeline.process, event, self)
-            with self.book.lock:
-                if not self.current(pipeline):      # cancelled while it was working: nothing goes out
-                    self.status.ran(pipeline.name, ok=True)
-                    self.status.forget(pipeline.name)
-                    return True
-                if move_on:
-                    move_on()
-                if text is not None:
-                    pipeline.output.send(note + text, event)
+            self.orchestra.note(mine["owner"], mine["session"], text)
         except Exception as e:
-            last = {"ok": False, "error": type(e).__name__}
-            print(f"pipeline {pipeline.name!r} failed: {e!r}", file=sys.stderr, flush=True)
+            self.failed("a note to orchestra", e)
+
+    # ---- every minute -----------------------------------------------------------------------
+
+    def tick(self):
+        """Send every entry whose time has come and hasn't been dealt with."""
+        now, self.beat = self.now(), time.time()
         with self.book.lock:
-            last.update(at=stamp(self.now()), seconds=round((self.now() - started).total_seconds(), 1))
-            pipeline.state.update(last=last, runs=pipeline.state.get("runs", 0) + 1)
-            self.status.ran(pipeline.name, last["ok"])
+            due = [(r, entry, reminder.times(entry, now)[0]) for r in self.book.data["reminders"]
+                   if not r["cancelled"] and r["owner"] not in self.book.data["stopped"] for entry in r["entries"]]
+            due = [(r, entry, when) for r, entry, when in due if when and when.isoformat(timespec="minutes") > entry["last"]]
+        for r, entry, when in due:
+            self.deliver(r, entry, when, now)
+
+    def deliver(self, mine, entry, when, now):
+        stamp = when.isoformat(timespec="minutes")
+        if now - when > LATE:
+            result = "missed"
+        elif self.send is None:
+            result = "not linked to textbot"
+        else:
+            with self.book.lock:     # written down before the send: if the engine stops right here,
+                entry["sending"] = stamp     # the text counts as possibly sent, and never goes twice
+                self.book.save()
+            result = self.send(mine["owner"], entry["text"], {"category": "delivered", "reminder": mine["id"], "session": mine["session"]})
+        with self.book.lock:
+            entry.pop("sending", None)
+            if result != "later":        # "later": certainly not sent, so it stays due and is tried again next minute
+                entry["last"] = stamp
+                mine["sent"] = (mine["sent"] + [{"at": stamp, "text": entry["text"], "result": result}])[-KEPT:]
             self.book.save()
-        if pipeline.trigger["type"] in triggers.TIMED:     # not every text someone sends: only runs that were scheduled
-            self.report("subroutine_ran", {"ok": last["ok"], "when": pipeline.trigger["type"],
-                                           "writes": writes(pipeline.process), "late": bool(note)})
-        return last["ok"]
+        if result == "sent":
+            self.note(mine, f'Sent {reminder.day(when)} at {reminder.clock(when)}: "{entry["text"]}"')
+        if result in ("unsure", "refused"):     # "later" is ordinary (textbot spaces texts 5 minutes apart) and is retried
+            self.failed(f"sending a text ({result})")
+        if result != "later":
+            self.report("subroutine_ran", {"ok": result == "sent"})
 
-    def stop_or_start(self, event):
-        """STOP from a person holds every text to them until START. No model is involved.
-        True if the message was one of those two words, from someone the engine texts or takes texts from."""
-        word, person = event.text.strip().strip(".!").strip().lower(), event.sender
+    # ---- small things the rest asks for -----------------------------------------------------
+
+    def stop(self, person, stopped):
         with self.book.lock:
-            known = person in self.book.stopped or any(
-                p.to == person or (p.trigger["type"] == "message" and person in p.trigger.get("from", ()))
-                for p in self.pipelines())
-        if word not in ("stop", "start") or not event.reply or not known:
-            return False
-        self.book.stop(person, stopped=(word == "stop"))
-        event.reply(STOPPED if word == "stop" else STARTED)
-        return True
+            people = set(self.book.data["stopped"])
+            (people.add if stopped else people.discard)(person)
+            self.book.data["stopped"] = sorted(people)
+            self.book.save()
 
-    # Reporting
+    def state(self, mine):
+        """Where a reminder is, as one of four words."""
+        if mine["cancelled"]:
+            return "cancelled"
+        if not mine["entries"]:
+            return "not set yet"
+        return "set" if self.next(mine) else "finished"
+
+    def next(self, mine):
+        """When the reminder next sends something, or None."""
+        coming = [reminder.times(entry, self.now())[1] for entry in mine["entries"]]
+        return min((when for when in coming if when), default=None)
+
+    def words(self, mine, draft=False):
+        """A reminder in words, from the book: its number, then each thing it sends and when."""
+        lines = [reminder.describe(entry) for entry in (mine["draft"] if draft else mine["entries"]) or []]
+        return f"#{mine['id']}: {lines[0]}" if len(lines) == 1 else "\n".join([f"#{mine['id']}:", *(f"- {line}" for line in lines)])
+
+    def failed(self, what, error=None):
+        """Remember that something failed, for /health. Only the kind of error is printed: its
+        words could quote a person's text. Returns None."""
+        self.troubles[what] = time.time()
+        print(f"{what} failed{f' ({type(error).__name__})' if error else ''}", file=sys.stderr, flush=True)
 
     def health(self):
-        """What GET /health answers."""
-        now = self.now()
-        with self.book.lock:
-            def moving(person):     # a text reached them lately, so the others are only waiting their turn
-                return any(r["to"] == person and r["result"] == "sent" and now - datetime.fromisoformat(r["at"]) <= STUCK
-                           for r in self.book.recent)
-            stuck = [i for i in self.book.outbox if i["to"] not in self.book.stopped
-                     and now - datetime.fromisoformat(i["at"]) > STUCK and not moving(i["to"])]
-            result = self.book.recent[-1]["result"] if self.book.recent else "sent"
-            issues = [f"{len(stuck)} text(s) stuck in the outbox"] if stuck else []
-            if self.book.trouble:
-                issues.append(self.book.trouble)
-            if result == outputs.UNKNOWN:
-                issues.append("the last text may not have gone out")
-            elif result != "sent":
-                issues.append(f"the last text wasn't sent: {result}")
-        return self.status.report(issues)
+        issues = [what for what, at in self.troubles.items() if time.time() - at < RECENT]
+        if time.time() - self.beat > BEHIND:
+            issues.append("the clock fell behind")
+        if self.send is None:
+            issues.append("not linked to textbot, so nothing can be sent")
+        return "issues: " + "; ".join(issues) if issues else "ok"
 
-    def snapshot(self):
-        """What GET /api/status answers: every subroutine and where it is. Times are milliseconds since 1970."""
-        with self.book.lock:
-            sending = {item["from"] for item in self.book.outbox}
-            return {
-                "now": millis(self.now()),
-                "stopped": list(self.book.stopped),
-                "subroutines": [self.where(p, sending) for p in self.pipelines()],
-                "outbox": [{"to": i["to"], "from": i["from"], "state": i["state"], "since": millis(i["at"])} for i in self.book.outbox],
-                "recent": [{**r, "at": millis(r["at"])} for r in self.book.recent],
-            }
+    # ---- the doors ---------------------------------------------------------------------------
+
+    def message(self, data):
+        """POST /message: {"from": name, "text": ..., "recent": [notes]} -> {"reply", "note"}."""
+        if not isinstance(data.get("from"), str) or not isinstance(data.get("text"), str) or not data["text"].strip():
+            return 400, {"error": 'send {"from": name, "text": message}'}
+        recent = [note for note in data.get("recent") or [] if isinstance(note, dict)]
+        return 200, incoming.handle(self, data["from"].strip().lower(), data["text"], recent)
+
+    def tool_call(self, data):
+        """POST /tool: {"session", "person", "tool", "arguments"} -> {"result"}."""
+        if not all(isinstance(data.get(key), str) for key in ("session", "person", "tool")):
+            return 400, {"error": 'send {"session", "person", "tool", "arguments"}'}
+        arguments = data.get("arguments") if isinstance(data.get("arguments"), dict) else {}
+        return 200, {"result": self.tool(data["session"], data["person"], data["tool"], arguments)}
 
     def mine(self, account):
-        """What GET /api/me answers: the signed-in person's own subroutines and texts, and nobody else's.
-        An operator also gets the pipelines that belong to no one."""
-        name = account["name"]
+        """GET /api/me: the signed-in person's own reminders, newest first, in words."""
         with self.book.lock:
-            sending = {item["from"] for item in self.book.outbox}
-            rows = [(p, self.where(p, sending)) for p in self.pipelines()]
-            return {
-                "name": name, "now": millis(self.now()), "stopped": name in self.book.stopped,
-                "can_text": any(p.process["type"] == "manage" and p.trigger.get("source") == "textbot"
-                                and name in p.trigger.get("from", [name]) for p, _ in rows),
-                "subroutines": [row for p, row in rows if name in (row["owner"], p.to)],
-                "unowned": [row for p, row in rows if account.get("operator") and not row["owner"] and not p.to],
-                "waiting": [{"from": i["from"], "since": millis(i["at"])} for i in self.book.outbox if i["to"] == name],
-                "recent": [{"from": r["from"], "result": r["result"], "at": millis(r["at"])} for r in self.book.recent if r["to"] == name],
-            }
-
-    def where(self, pipeline, sending):
-        state, last = pipeline.state, pipeline.state.get("last")
-        if pipeline.name in self.status.running:
-            stage = "processing"
-        elif pipeline.name in sending:
-            stage = "sending"
-        elif state.get("done"):
-            stage = "done"
-        elif pipeline.to in self.book.stopped:
-            stage = "stopped"
-        else:
-            stage = "waiting"
-        return {
-            "name": pipeline.name, "label": pipeline.record.get("label", pipeline.name),
-            "owner": pipeline.record.get("owner"), "texted": pipeline.texted, "stage": stage,
-            "trigger": {"type": pipeline.trigger["type"], "when": triggers.describe(pipeline.trigger), "next": millis(state.get("next"))},
-            "process": pipeline.process["type"],
-            "output": {"type": pipeline.record["output"]["type"], "to": pipeline.to},
-            "runs": state.get("runs", 0),
-            "last": last and {**last, "at": millis(last["at"])},
-        }
+            rows = [{"id": r["id"], "state": self.state(r),
+                     "sends": [reminder.describe(entry) for entry in r["entries"] or r["draft"] or []],
+                     "next": (self.next(r) or datetime.min).isoformat(timespec="minutes") if self.state(r) == "set" else None,
+                     "sent": r["sent"][-3:]} for r in reversed(self.book.of(account["name"]))]
+            return {"name": account["name"], "now": self.now().isoformat(timespec="minutes"),
+                    "stopped": account["name"] in self.book.data["stopped"], "reminders": rows}
 
 
-def writes(process):
-    """Who writes a pipeline's words, for catseye: "model" or "fixed"."""
-    return "model" if process["type"] == "ask" else "fixed"
-
-
-def main(path):
-    home = Path(path).resolve().parent     # the book and the token sit beside the pipeline file
-    config = json.loads(Path(path).read_text())
-    token = env.load(home / "env").get("TEXTBOT_TOKEN", "")
-    report = catseye.reporter()
-    engine = Engine(Book(home / "book.json"), health.Status(uses_clock="clock" in config["inputs"]),
-                    post=outputs.notifier(token) if token else None)
-    engine.report = report
-    engine.load(config)
-    if not token and ("textbot" in config["inputs"] or any(p.to for p in engine.pipelines())):
-        sys.exit(f"no TEXTBOT_TOKEN in {home / 'env'}: the engine and textbot share one token (see the README)")
-    sources = {name: inputs.INPUTS[name]() for name in config["inputs"]}
+def main(home):
+    home = Path(home).expanduser()
+    home = home if home.is_dir() else home.parent     # launchd may still name a file in the folder
+    token = env.load(home / "env").get("TEXTBOT_TOKEN", "")     # shared with textbot; without it nothing is sent
+    engine = Engine(Book(home / "book.json"), send=textbot.sender(token) if token else None)
+    engine.report = catseye.reporter()
     port = int(os.environ.get("PORT", "8796"))
-    web.serve(port, {"/health": engine.health, "/api/status": engine.snapshot, "/api/kinds": kinds},
-              {"/message": sources["textbot"].post} if "textbot" in sources else {}, token,
-              web.Page(web.folder(Path(__file__).resolve().parent / "web"), Accounts(home / "accounts.json"),
-                       {"/api/me": engine.mine}, report))
-    for source in sources.values():
-        threading.Thread(target=source.run, args=(engine.handle,), daemon=True).start()
-    print(f"running {len(engine.pipelines())} pipelines; inputs: {', '.join(sources)}; "
-          f"http://127.0.0.1:{port}/", file=sys.stderr, flush=True)
-    threading.Event().wait()     # the inputs' threads do the work from here
+    run = secrets.token_urlsafe(32)     # this run's own token: the agent's tools and say.py read it from running.json
+    env.write(home / "running.json", json.dumps({"url": f"http://127.0.0.1:{port}", "token": run}))
+    page = web.Page(web.folder(Path(__file__).resolve().parent / "web"), Accounts(home / "accounts.json"),
+                    {"/api/me": engine.mine}, engine.report)
+    web.serve(port, {"/health": engine.health, "/api/kinds": lambda: [reminder.ABOUT]},
+              {"/message": ((token, run), engine.message), "/tool": ((run,), engine.tool_call)}, page)
+    print(f"keeping {len(engine.book.data['reminders'])} reminders; http://127.0.0.1:{port}/; "
+          f"{'linked to textbot' if token else 'NOT linked to textbot: nothing can be sent'}", file=sys.stderr, flush=True)
+    while True:
+        try:
+            engine.tick()
+        except Exception as e:      # one bad minute must not stop the clock
+            engine.failed("a tick", e)
+        time.sleep(60 - datetime.now().second)     # wake just after each minute starts
 
 
 if __name__ == "__main__":

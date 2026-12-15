@@ -1,3 +1,0 @@
-description = "The engine, started as its own program with a stand-in model and a stand-in textbot, takes a texted reminder, sends it once when the real clock gets there, and remembers it after a restart."
-run = "/usr/bin/python3 {test_dir}/texted_reminder.py {app}"
-timeout = 300

@@ -36,22 +36,15 @@ input { display: block; width: 100%; margin-top: 4px; font: inherit; font-size: 
 button[type=submit] { font: inherit; font-weight: 600; width: 100%; padding: 11px; border: 0; border-radius: 8px; background: var(--accent); color: #fff; cursor: pointer; }
 .quiet { white-space: nowrap; font: inherit; font-size: 14px; background: none; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; color: var(--soft); cursor: pointer; }
 
-.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin: 10px 0; }
-.card h3 { font-size: 17px; margin: 0 0 2px; overflow-wrap: anywhere; }
-.card h3 .number { color: var(--soft); font-weight: 400; font-size: 14px; margin-left: 6px; }
-.facts { margin: 6px 0 10px; padding: 0; list-style: none; }
-.facts li { margin: 2px 0; }
-.facts b { display: inline-block; min-width: 4.2em; color: var(--soft); font-weight: 600; font-size: 13px; }
-.now { border-radius: 8px; padding: 8px 10px; background: var(--idle-bg); }
-.now.busy { background: var(--good-bg); color: var(--good); }
-.now.held, .now.bad { background: var(--warn-bg); color: var(--warn); }
-.steps { display: flex; gap: 6px; margin: 10px 0 4px; padding: 0; list-style: none; font-size: 13px; }
-.steps li { flex: 1; text-align: center; padding: 6px 4px; border-radius: 6px; border: 1px solid var(--line); color: var(--soft); }
-.steps li.here { border-color: var(--accent); color: var(--ink); font-weight: 600; box-shadow: inset 0 0 0 1px var(--accent); }
-.steps li.past { background: var(--good-bg); color: var(--good); border-color: transparent; }
-.notice { border-left: 4px solid var(--accent); background: var(--card); padding: 10px 14px; border-radius: 0 8px 8px 0; margin: 10px 0; }
+/* One reminder: what it sends on the left, when it next sends on the right. */
+.row { display: flex; gap: 14px; justify-content: space-between; align-items: baseline; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.row .number { color: var(--soft); font-size: 14px; min-width: 2.2em; }
+.row .sends { flex: 1; overflow-wrap: anywhere; }
+.row .sends p { margin: 0 0 2px; }
+.row .when { text-align: right; white-space: nowrap; font-size: 14px; color: var(--soft); }
+.row .when b { display: block; color: var(--ink); font-weight: 600; }
+.row .bad { color: var(--warn); }
+.old { color: var(--soft); font-size: 14px; }
+.notice { border-left: 4px solid var(--accent); background: var(--card); padding: 10px 14px; margin: 10px 0; }
 .say { display: block; margin: 6px 0 0; padding: 8px 10px; border-radius: 8px; background: var(--idle-bg); font: 14px ui-monospace, Menlo, monospace; overflow-wrap: anywhere; }
-table { border-collapse: collapse; width: 100%; font-size: 15px; }
-td { vertical-align: top; padding: 7px 10px 7px 0; border-bottom: 1px solid var(--line); }
-td:first-child { white-space: nowrap; }
-td code { font: 13px ui-monospace, Menlo, monospace; background: var(--idle-bg); padding: 1px 5px; border-radius: 4px; }
+@media (max-width: 480px) { .row { flex-wrap: wrap; } .row .when { text-align: left; white-space: normal; width: 100%; padding-left: calc(2.2em + 14px); } .row .when b { display: inline; } }
