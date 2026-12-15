@@ -2,8 +2,9 @@
 
     input (clock, cli, textbot) -> Event -> pipeline: trigger -> process -> output (print, reply, textbot)
 
-A subroutine is one pipeline. Some are written by hand in a JSON file (see pipelines.example.json);
-the rest are made by text (the "manage" process) and kept in the book, next to that file.
+A subroutine is one pipeline. There are two ways to make one: write it by hand in a JSON file
+(see pipelines.example.json), or text for it (the "manage" process, which keeps it in the book).
+However it was made it runs the same way, and where it is, is saved in the book after every run.
 Run: python3 engine.py pipelines.example.json   (PORT sets the web port; default 8796)
 """
 import json
@@ -51,8 +52,8 @@ class Pipeline:
         self.trigger = record["trigger"]    # e.g. {"type": "daily", "at": "08:00"}
         self.process = record["process"]
         self.output = output                # an output object with send(text, event)
-        self.state = record.setdefault("state", {})   # where it is: its next time, how many runs, the last one
-        self.texted = "id" in record        # made by text, so its state is saved in the book
+        self.state = record.setdefault("state", {})   # where it is: its next time, how many runs, the last one. Saved in the book.
+        self.texted = "id" in record        # made by text (so it has a number and its owner can cancel it by text)
 
     @property
     def to(self):
@@ -102,8 +103,15 @@ class Engine:
         for name in config["inputs"]:
             if name not in inputs.INPUTS:
                 raise ValueError(f"unknown input {name!r}")
+        names = [record["name"] for record in config["pipelines"]]
+        for name in names:
+            if name.startswith("#") or names.count(name) > 1:
+                raise ValueError(f"pipeline {name!r}: each needs its own name, and one that doesn't start with # (those are made by text)")
+        for record in config["pipelines"]:      # its state lives in the book, like a texted one's
+            record["state"] = self.book.state_of(record["name"], record["trigger"])
         self.fixed = [self.build(record["name"], record) for record in config["pipelines"]]
         self.texted = {sub["id"]: self.build(f"#{sub['id']}", sub) for sub in self.book.subroutines}
+        self.book.keep_states(names)            # also saves the first times build() worked out
 
     def build(self, name, record):
         """One pipeline from its definition. Fails on anything that can't work, naming the pipeline."""
@@ -185,7 +193,7 @@ class Engine:
             if pipeline.trigger["type"] in triggers.REPEATING and late > GRACE_MINUTES:
                 set_next(pipeline, following)
                 pipeline.state["last"] = {"at": stamp(self.now()), "ok": True, "skipped": True}
-                self.saved(pipeline)
+                self.book.save()
                 return
         note = f"(Late: this was due {latest.strftime('%a')} {triggers.clock_time(latest)}.) " if late > LATE_MINUTES else ""
 
@@ -209,7 +217,7 @@ class Engine:
                     if pipeline.to:
                         self.book.queue(pipeline.to, GAVE_UP.format(label=pipeline.record.get("label", pipeline.name)),
                                         pipeline.name, stamp(event.at))
-            self.saved(pipeline)
+            self.book.save()
 
     def run(self, pipeline, event, note="", move_on=None):
         """process -> output, once. A failure is recorded and reported by /health; it stops nothing else.
@@ -239,12 +247,8 @@ class Engine:
             last.update(at=stamp(self.now()), seconds=round((self.now() - started).total_seconds(), 1))
             pipeline.state.update(last=last, runs=pipeline.state.get("runs", 0) + 1)
             self.status.ran(pipeline.name, last["ok"])
-            self.saved(pipeline)
-        return last["ok"]
-
-    def saved(self, pipeline):
-        if pipeline.texted:
             self.book.save()
+        return last["ok"]
 
     def stop_or_start(self, event):
         """STOP from a person holds every text to them until START. No model is involved.

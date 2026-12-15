@@ -129,6 +129,41 @@ class TestRemembering(unittest.TestCase):
         self.assertEqual(Book(path).mine("me"), [])          # done, so no longer one of theirs to list
         self.assertEqual(Book(path).data["next_id"], 2)
 
+    # A pipeline written by hand is remembered in the same book, by the same rules.
+
+    def test_a_hand_written_pipeline_missed_while_the_engine_was_off_runs_late(self):
+        path = Path(tempfile.mkdtemp()) / "book.json"
+        World(record("workout", DAILY), book=Book(path))     # started Monday 9:30, so it's next due Tuesday 8:00
+        second = World(record("workout", DAILY), book=Book(path), at=datetime(2026, 12, 15, 8, 20))   # off at 8:00, back at 8:20
+        second.clock(minutes=1)
+        self.assertEqual(sent(second, "workout"), ["(Late: this was due Tue 8:00 AM.) workout"])
+        second.clock(minutes=1)
+        self.assertEqual(len(sent(second, "workout")), 1)    # once, not again
+        self.assertEqual(Book(path).data["states"]["workout"]["state"]["next"], "2026-12-16T08:00")
+
+    def test_a_hand_written_one_time_pipeline_that_ran_does_not_run_again_after_a_restart(self):
+        path = Path(tempfile.mkdtemp()) / "book.json"
+        once = record("call", {"type": "once", "at": "2026-12-14T10:00"})
+        first = World(once, book=Book(path))
+        first.clock(datetime(2026, 12, 14, 10, 0))
+        self.assertEqual(sent(first, "call"), ["call"])
+        second = World(once, book=Book(path), at=datetime(2026, 12, 14, 10, 5))
+        second.clock(minutes=1)
+        self.assertEqual(sent(second, "call"), [])
+        self.assertEqual(second.engine.snapshot()["subroutines"][0]["stage"], "done")
+
+    def test_editing_a_hand_written_pipelines_trigger_starts_it_afresh_and_removing_it_forgets_it(self):
+        path = Path(tempfile.mkdtemp()) / "book.json"
+        World(record("workout", DAILY), record("gone", DAILY), book=Book(path))
+        self.assertEqual(sorted(Book(path).data["states"]), ["gone", "workout"])
+        World(record("workout", {"type": "daily", "at": "21:00"}), book=Book(path))    # edited, and "gone" taken out of the file
+        self.assertEqual(Book(path).data["states"], {"workout": {"trigger": {"type": "daily", "at": "21:00"}, "state": {"next": "2026-12-14T21:00"}}})
+
+    def test_hand_written_names_must_differ_and_cannot_look_like_a_texted_one(self):
+        for pipelines in ((record("a", DAILY), record("a", DAILY)), (record("#1", DAILY),)):
+            with self.assertRaises(ValueError):
+                World(*pipelines)
+
 
 class TestStop(unittest.TestCase):
     def test_stop_holds_everything_to_that_person_until_start(self):
