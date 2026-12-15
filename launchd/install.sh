@@ -6,8 +6,6 @@ set -eu
 cd "$(dirname "$0")/.."
 mkdir -p ~/.subroutiner ~/Library/LaunchAgents
 chmod 700 ~/.subroutiner
-# The live pipelines live outside the repo. Start from the example only if there are none yet.
-[ -e ~/.subroutiner/pipelines.json ] || cp pipelines.example.json ~/.subroutiner/pipelines.json
 label=com.hanmo.subroutiner
 target=~/Library/LaunchAgents/"$label.plist"
 sed "s|__HOME__|$HOME|g" "launchd/$label.plist" > "$target"
