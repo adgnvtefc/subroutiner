@@ -1,7 +1,7 @@
-"""Accounts: who can sign in to the engine's page, and see their own subroutines there.
+"""Accounts: who can sign in to the engine's page, and see their own reminders there.
 
 An account is a person textbot knows, their phone number, and a slow hash of their password.
-They're kept in accounts.json beside the pipeline file, readable only by this Mac account.
+They're kept in accounts.json beside the book, readable only by this Mac account.
 Accounts are made on the Mac with account.py. There is no sign-up page.
 
 Signing in (phone number and password) gives the browser a random token. The engine keeps only
@@ -53,9 +53,8 @@ class Accounts:
         """Every account. Read fresh each time, so one made while the engine runs works at once."""
         return json.loads(self.path.read_text()) if self.path.exists() else []
 
-    def add(self, name, number, password, operator=False):
-        """Make an account, or replace that person's. account.py calls this.
-        `operator`: they also see the pipelines that belong to no one."""
+    def add(self, name, number, password):
+        """Make an account, or replace that person's. account.py calls this."""
         if len(password) < SHORTEST:
             raise ValueError(f"the password needs at least {SHORTEST} characters")
         if len(digits(number)) < DIGITS:
@@ -65,7 +64,7 @@ class Accounts:
             raise ValueError("another account already has that phone number")
         salt = secrets.token_bytes(16)
         account = {"name": name, "number": digits(number), "salt": salt.hex(),
-                   "hash": slow_hash(password, salt, self.rounds), "rounds": self.rounds, "operator": operator}
+                   "hash": slow_hash(password, salt, self.rounds), "rounds": self.rounds}
         env.write(self.path, json.dumps([*others, account], indent=1) + "\n")
 
     def sign_in(self, number, password):
@@ -90,14 +89,14 @@ class Accounts:
         return token
 
     def who(self, token):
-        """Who a token signs in: {"name", "operator"}. None if it isn't a live sign-in."""
+        """Who a token signs in: {"name"}. None if it isn't a live sign-in."""
         with self.lock:
             name, ends = self.sessions.get(key(token), (None, 0))
             if name and ends <= self.now():
                 del self.sessions[key(token)]
                 name = None
         account = next((a for a in self.everyone() if a["name"] == name), None) if name else None
-        return account and {"name": account["name"], "operator": bool(account.get("operator"))}
+        return account and {"name": account["name"]}
 
     def sign_out(self, token):
         with self.lock:

@@ -25,7 +25,7 @@ class TestAccounts(unittest.TestCase):
 
     def test_signing_in_gives_a_token_that_says_who_you_are(self):
         token = self.accounts.sign_in("(555) 010-0199", PASSWORD)
-        self.assertEqual(self.accounts.who(token), {"name": "me", "operator": False})
+        self.assertEqual(self.accounts.who(token), {"name": "me"})
         self.assertIsNone(self.accounts.who("made-up"))
         self.assertIsNone(self.accounts.who(""))
 
@@ -40,7 +40,7 @@ class TestAccounts(unittest.TestCase):
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
         self.assertNotIn(PASSWORD, kept)
         self.assertNotIn(token, kept)
-        self.assertEqual(sorted(json.loads(kept)[0]), ["hash", "name", "number", "operator", "rounds", "salt"])
+        self.assertEqual(sorted(json.loads(kept)[0]), ["hash", "name", "number", "rounds", "salt"])
 
     def test_a_sign_in_ends_after_its_time_and_on_sign_out(self):
         token, other = self.accounts.sign_in(NUMBER, PASSWORD), self.accounts.sign_in(NUMBER, PASSWORD)
@@ -60,8 +60,8 @@ class TestAccounts(unittest.TestCase):
         self.assertIsNotNone(self.accounts.sign_in(NUMBER, PASSWORD))
 
     def test_an_account_made_while_the_engine_runs_works_at_once_and_a_new_password_replaces_the_old(self):
-        self.accounts.add("friend", "+15550100123", "another password", operator=True)
-        self.assertEqual(self.accounts.who(self.accounts.sign_in("5550100123", "another password")), {"name": "friend", "operator": True})
+        self.accounts.add("friend", "+15550100123", "another password")
+        self.assertEqual(self.accounts.who(self.accounts.sign_in("5550100123", "another password")), {"name": "friend"})
         self.accounts.add("me", NUMBER, "a newer password")
         self.assertIsNone(self.accounts.sign_in(NUMBER, PASSWORD))
         self.assertIsNotNone(self.accounts.sign_in(NUMBER, "a newer password"))
@@ -91,10 +91,10 @@ class TestAccountScript(unittest.TestCase):
         return account.make(name, textbot=self.root, accounts=accounts, ask=lambda prompt: typed.pop(0), **more)
 
     def test_it_makes_an_account_from_the_number_textbot_has_and_never_says_the_number(self):
-        said = self.make(" Me ", [PASSWORD, PASSWORD], operator=True)
+        said = self.make(" Me ", [PASSWORD, PASSWORD])
         self.assertNotIn("555", said)
         accounts = Accounts(self.root / "accounts.json", rounds=QUICK)
-        self.assertEqual(accounts.who(accounts.sign_in(NUMBER, PASSWORD)), {"name": "me", "operator": True})
+        self.assertEqual(accounts.who(accounts.sign_in(NUMBER, PASSWORD)), {"name": "me"})
 
     def test_it_changes_nothing_for_a_stranger_or_a_mistyped_password(self):
         for name, typed in (("stranger", [PASSWORD, PASSWORD]), ("me", [PASSWORD, "a typo"]), ("me", ["short", "short"])):

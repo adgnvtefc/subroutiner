@@ -1,7 +1,6 @@
 """Makes one person's account for the engine's page, or replaces it (to change a password).
 
-    python3 account.py NAME               NAME is what textbot calls the person, under "chat" in its contacts.json
-    python3 account.py NAME --operator    ...and they also see the pipelines that belong to no one
+    python3 account.py NAME      NAME is what textbot calls the person, under "chat" in its contacts.json
 
 They sign in with their phone number and a password. The number is read from textbot's
 contacts.json and is never printed. The password is typed here, at a prompt that doesn't show
@@ -19,7 +18,7 @@ TEXTBOT = Path.home() / "projects" / "textbot"
 HOME = Path.home() / ".subroutiner"
 
 
-def make(name, operator=False, textbot=TEXTBOT, accounts=None, ask=getpass.getpass):
+def make(name, textbot=TEXTBOT, accounts=None, ask=getpass.getpass):
     """Ask for the password twice and make the account. Raises ValueError, in words, if it can't."""
     name = name.strip().lower()
     chat = json.loads((textbot / "contacts.json").read_text()).get("chat", {})
@@ -28,15 +27,14 @@ def make(name, operator=False, textbot=TEXTBOT, accounts=None, ask=getpass.getpa
     password = ask(f"A password for {name} (it won't show): ")
     if ask("The same password again: ") != password:
         raise ValueError("those two didn't match, so nothing was changed")
-    (accounts or Accounts(HOME / "accounts.json")).add(name, chat[name], password, operator)
+    (accounts or Accounts(HOME / "accounts.json")).add(name, chat[name], password)
     return f"{name} can now sign in with their phone number and that password"
 
 
 if __name__ == "__main__":
-    arguments = [a for a in sys.argv[1:] if a != "--operator"]
-    if len(arguments) != 1:
+    if len(sys.argv) != 2:
         sys.exit(__doc__)
     try:
-        print(make(arguments[0], operator="--operator" in sys.argv))
+        print(make(sys.argv[1]))
     except (OSError, ValueError) as e:
         sys.exit(str(e))

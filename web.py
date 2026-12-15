@@ -1,8 +1,8 @@
 """The engine's one small web server, on 127.0.0.1 only: nothing off this Mac can reach it.
 
-    GET  /               the page: sign in, your subroutines, and what you can set up (the files in web/)
+    GET  /               the page: sign in, your reminders, and what you can set up (the files in web/)
     GET  /health         "ok" or "issues: ...", for monitor-hub
-    GET  /api/kinds      the kinds of subroutine there are, in plain words
+    GET  /api/kinds      the kinds of thing you can set up, in plain words
     GET  /api/me         the signed-in person's own reminders (needs their sign-in token)
     POST /api/sign-in    {"number", "password"} -> {"token"}
     POST /api/sign-out   ends that sign-in
