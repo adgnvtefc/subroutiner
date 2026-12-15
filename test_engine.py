@@ -165,6 +165,28 @@ class TestRemembering(unittest.TestCase):
                 World(*pipelines)
 
 
+class TestReports(unittest.TestCase):
+    """What catseye is told. Never who, never a label, never a text's words."""
+
+    def test_making_running_and_cancelling_are_reported_without_names_or_words(self):
+        world = World(BY_TEXT, says=[tool("schedule", repeat="daily", time="08:00", say="Reminder: buy groceries", label="buy groceries"), tool("cancel", id=1)])
+        told = []
+        world.engine.report = lambda name, data: told.append((name, data))
+        world.message("remind me every day at 8 to buy groceries")
+        world.clock(datetime(2026, 12, 15, 8, 0))
+        world.message("cancel the groceries one")
+        self.assertEqual(told, [("subroutine_made", {"when": "daily", "writes": "fixed"}),
+                                ("subroutine_ran", {"ok": True, "when": "daily", "writes": "fixed", "late": False}),
+                                ("subroutine_cancelled", {"when": "daily"})])
+        self.assertNotIn("groceries", json.dumps(told))
+        self.assertNotIn('"me"', json.dumps(told))
+
+    def test_with_no_reporter_nothing_is_sent_anywhere(self):
+        world = World(record("workout", DAILY))
+        world.clock(datetime(2026, 12, 15, 8, 0))             # would raise if report weren't callable
+        self.assertEqual(sent(world, "workout"), ["workout"])
+
+
 class TestStop(unittest.TestCase):
     def test_stop_holds_everything_to_that_person_until_start(self):
         world = World(BY_TEXT, record("nag", DAILY, output={"type": "textbot", "to": "me"}))

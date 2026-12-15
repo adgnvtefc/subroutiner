@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import ask
+import catseye
 import env
 import health
 import inputs
@@ -24,6 +25,7 @@ import outputs
 import tools
 import triggers
 import web
+from accounts import Accounts
 from book import Book
 
 LATE_MINUTES = 5       # a run later than this says so in its text
@@ -43,6 +45,16 @@ def template(config, event, engine):
 
 
 PROCESSES = {"template": template, "ask": ask.ask, "manage": manage.manage}
+# Each process in plain words, for the engine's page.
+ABOUT = {"template": "Fixed words, the same every time.",
+         "ask": "The model writes the words fresh on every run. It can look up the weather.",
+         "manage": "Reads a text someone sent, and sets up, lists or cancels their subroutines."}
+
+
+def kinds():
+    """What GET /api/kinds answers: what a person can ask for by text, and the parts every pipeline is made of."""
+    return {"by_text": manage.KINDS, "commands": manage.COMMANDS,
+            "parts": {"trigger": triggers.ABOUT, "process": ABOUT, "output": outputs.ABOUT}}
 
 
 class Pipeline:
@@ -83,6 +95,7 @@ def set_next(pipeline, due):
 class Engine:
     def __init__(self, book, status, post=None, chat=orchestra.chat, now=datetime.now):
         self.book = book          # what's remembered between runs
+        self.report = lambda name, data: None    # report(name, data) tells catseye something happened. main() sets the real one.
         self.status = status      # what /health reports
         self.post = post          # post(to, text): the real send, through textbot notify
         self.chat = chat          # chat(messages, tools, note): a model call, through orchestra
@@ -133,7 +146,8 @@ class Engine:
             sub = self.book.add(owner, label, parts)
             self.texted[sub["id"]] = self.build(f"#{sub['id']}", sub)
             self.book.save()     # build() worked out its first time
-            return sub
+        self.report("subroutine_made", {"when": parts["trigger"]["type"], "writes": writes(parts["process"])})
+        return sub
 
     def cancel(self, owner, sub_id):
         """Drop one of this person's subroutines, and any text from it that's still waiting to go."""
@@ -143,7 +157,9 @@ class Engine:
                 self.texted.pop(sub["id"], None)
                 self.book.unqueue(f"#{sub['id']}")
                 self.status.forget(f"#{sub['id']}")
-            return sub
+        if sub:
+            self.report("subroutine_cancelled", {"when": sub["trigger"]["type"]})
+        return sub
 
     def current(self, pipeline):
         """Whether this pipeline is still one of ours: a texted one can be cancelled while it runs."""
@@ -248,6 +264,9 @@ class Engine:
             pipeline.state.update(last=last, runs=pipeline.state.get("runs", 0) + 1)
             self.status.ran(pipeline.name, last["ok"])
             self.book.save()
+        if pipeline.trigger["type"] in triggers.TIMED:     # not every text someone sends: only runs that were scheduled
+            self.report("subroutine_ran", {"ok": last["ok"], "when": pipeline.trigger["type"],
+                                           "writes": writes(pipeline.process), "late": bool(note)})
         return last["ok"]
 
     def stop_or_start(self, event):
@@ -297,6 +316,23 @@ class Engine:
                 "recent": [{**r, "at": millis(r["at"])} for r in self.book.recent],
             }
 
+    def mine(self, account):
+        """What GET /api/me answers: the signed-in person's own subroutines and texts, and nobody else's.
+        An operator also gets the pipelines that belong to no one."""
+        name = account["name"]
+        with self.book.lock:
+            sending = {item["from"] for item in self.book.outbox}
+            rows = [(p, self.where(p, sending)) for p in self.pipelines()]
+            return {
+                "name": name, "now": millis(self.now()), "stopped": name in self.book.stopped,
+                "can_text": any(p.process["type"] == "manage" and p.trigger.get("source") == "textbot"
+                                and name in p.trigger.get("from", [name]) for p, _ in rows),
+                "subroutines": [row for p, row in rows if name in (row["owner"], p.to)],
+                "unowned": [row for p, row in rows if account.get("operator") and not row["owner"] and not p.to],
+                "waiting": [{"from": i["from"], "since": millis(i["at"])} for i in self.book.outbox if i["to"] == name],
+                "recent": [{"from": r["from"], "result": r["result"], "at": millis(r["at"])} for r in self.book.recent if r["to"] == name],
+            }
+
     def where(self, pipeline, sending):
         state, last = pipeline.state, pipeline.state.get("last")
         if pipeline.name in self.status.running:
@@ -320,23 +356,32 @@ class Engine:
         }
 
 
+def writes(process):
+    """Who writes a pipeline's words, for catseye: "model" or "fixed"."""
+    return "model" if process["type"] == "ask" else "fixed"
+
+
 def main(path):
     home = Path(path).resolve().parent     # the book and the token sit beside the pipeline file
     config = json.loads(Path(path).read_text())
     token = env.load(home / "env").get("TEXTBOT_TOKEN", "")
+    report = catseye.reporter()
     engine = Engine(Book(home / "book.json"), health.Status(uses_clock="clock" in config["inputs"]),
                     post=outputs.notifier(token) if token else None)
+    engine.report = report
     engine.load(config)
     if not token and ("textbot" in config["inputs"] or any(p.to for p in engine.pipelines())):
         sys.exit(f"no TEXTBOT_TOKEN in {home / 'env'}: the engine and textbot share one token (see the README)")
     sources = {name: inputs.INPUTS[name]() for name in config["inputs"]}
     port = int(os.environ.get("PORT", "8796"))
-    web.serve(port, {"/health": engine.health, "/api/status": engine.snapshot},
-              {"/message": sources["textbot"].post} if "textbot" in sources else {}, token)
+    web.serve(port, {"/health": engine.health, "/api/status": engine.snapshot, "/api/kinds": kinds},
+              {"/message": sources["textbot"].post} if "textbot" in sources else {}, token,
+              web.Page(web.folder(Path(__file__).resolve().parent / "web"), Accounts(home / "accounts.json"),
+                       {"/api/me": engine.mine}, report))
     for source in sources.values():
         threading.Thread(target=source.run, args=(engine.handle,), daemon=True).start()
     print(f"running {len(engine.pipelines())} pipelines; inputs: {', '.join(sources)}; "
-          f"http://127.0.0.1:{port}/health", file=sys.stderr, flush=True)
+          f"http://127.0.0.1:{port}/", file=sys.stderr, flush=True)
     threading.Event().wait()     # the inputs' threads do the work from here
 
 

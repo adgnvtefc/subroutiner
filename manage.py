@@ -30,6 +30,23 @@ The coming days: {days}.
 Their scheduled texts:
 {mine}"""
 
+# What a person can ask for by text, in plain words, for the engine's page. Each is one schedule() call below.
+KINDS = [
+    {"title": "A reminder", "example": "remind me at 10 pm tomorrow to buy groceries",
+     "what": "One text, at the time you pick. It says exactly what you asked for, then it's finished."},
+    {"title": "A repeating text", "example": "text me every weekday at 7 am: take your vitamins",
+     "what": "The same words every day, or only on the days you pick, until you cancel it."},
+    {"title": "A text written fresh each time", "example": "text me every morning at 8 am the weather forecast for new york city",
+     "what": "The model writes it at the moment it's due, so it can carry new information. "
+             "Right now the only thing it can look up is the weather. It can be one-time or repeating."},
+]
+COMMANDS = [
+    {"text": "what do i have scheduled", "does": "Lists yours, each with its number."},
+    {"text": "cancel #2", "does": "Removes that one. Describing it works too: \"cancel the weather one\"."},
+    {"text": "STOP", "does": "Holds every text to you. Nothing is lost."},
+    {"text": "START", "does": "Sends what was held and carries on."},
+]
+
 TOOLS = [
     {"type": "function", "function": {
         "name": "schedule",

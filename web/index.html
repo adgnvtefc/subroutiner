@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>subroutiner</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="screen">
+  <header>
+    <div class="top">
+      <div>
+        <h1>subroutiner</h1>
+        <p class="tagline">Texts sent to your phone on a schedule you set.</p>
+      </div>
+      <button id="sign-out" class="quiet" hidden>Sign out</button>
+    </div>
+    <nav>
+      <button id="tab-mine" class="tab on">Yours</button>
+      <button id="tab-kinds" class="tab">What you can set up</button>
+    </nav>
+  </header>
+
+  <main class="scrolls">
+    <section id="view-mine">
+      <form id="sign-in" hidden>
+        <h2>Sign in to see your subroutines</h2>
+        <label>Your phone number
+          <input id="number" type="tel" autocomplete="tel" required>
+        </label>
+        <label>Password
+          <input id="password" type="password" autocomplete="current-password" required>
+        </label>
+        <button type="submit">Sign in</button>
+        <p id="sign-in-error" class="error" hidden></p>
+        <p class="small">There is no sign-up. Accounts are made on the Mac this runs on, by its owner.</p>
+      </form>
+      <div id="mine" hidden></div>
+    </section>
+
+    <section id="view-kinds" hidden></section>
+  </main>
+</div>
+<script src="/app.js"></script>
+</body>
+</html>

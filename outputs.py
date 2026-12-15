@@ -59,6 +59,10 @@ class Textbot:
 
 
 OUTPUTS = {"print": Print, "reply": Reply, "textbot": Textbot}
+# Each output in plain words, for the engine's page.
+ABOUT = {"textbot": "Texts a person's phone, through textbot. At most one text per person every 5 minutes.",
+         "reply": "Answers the message that started it.",
+         "print": "Writes it in the engine's log. No text is sent. For trying things out."}
 
 
 def notifier(token, url=NOTIFY):

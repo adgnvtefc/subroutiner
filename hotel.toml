@@ -10,6 +10,10 @@ name = "python-lint"    # shared: hotel's rules for Python
 tier = "fast"
 
 [[suite]]
+name = "js-lint"        # shared: hotel's rules for JavaScript (the page's script, web/app.js)
+tier = "fast"
+
+[[suite]]
 name = "unit"
 description = "The engine's unit tests pass on the Mac's own Python (what launchd runs it with), with a fake clock, model and send."
 tier = "fast"

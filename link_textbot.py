@@ -11,7 +11,6 @@ Running it again changes nothing that's already right. Afterwards restart textbo
 chatbot) and the engine: each reads these files when it starts.
 """
 import json
-import os
 import secrets
 import sys
 from pathlib import Path
@@ -22,18 +21,10 @@ TEXTBOT = Path.home() / "projects" / "textbot"
 HOME = Path.home() / ".subroutiner"
 
 
-def write(path, text):
-    """Replace a private file whole. Only this account can read it."""
-    tmp = path.with_name(path.name + ".tmp")
-    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-        f.write(text)
-    os.replace(tmp, path)
-
-
 def set_line(path, key, value):
     """Make the env file say KEY=value, leaving its other lines alone."""
     lines = [line for line in (path.read_text().splitlines() if path.exists() else []) if not line.startswith(f"{key}=")]
-    write(path, "\n".join([*lines, f"{key}={value}"]) + "\n")
+    env.write(path, "\n".join([*lines, f"{key}={value}"]) + "\n")
 
 
 def link(name, textbot=TEXTBOT, home=HOME):
@@ -54,7 +45,7 @@ def link(name, textbot=TEXTBOT, home=HOME):
 
     if contacts.setdefault("subroutiner", {}).get(name) != contacts["chat"][name]:
         contacts["subroutiner"][name] = contacts["chat"][name]
-        write(textbot / "contacts.json", json.dumps(contacts, indent=2) + "\n")
+        env.write(textbot / "contacts.json", json.dumps(contacts, indent=2) + "\n")
         did.append(f'listed {name} under "subroutiner" in textbot\'s contacts.json')
 
     path = home / "pipelines.json"
@@ -70,7 +61,7 @@ def link(name, textbot=TEXTBOT, home=HOME):
     if name not in by_text["trigger"].setdefault("from", []):
         by_text["trigger"]["from"].append(name)
     if json.dumps(config) != before:
-        write(path, json.dumps(config, indent=2) + "\n")
+        env.write(path, json.dumps(config, indent=2) + "\n")
         did.append(f"let {name} make subroutines by text in {path}")
     return did or ["nothing to change: it was already linked"]
 

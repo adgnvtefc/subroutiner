@@ -109,7 +109,8 @@ def main(app):
     port = free_port()
     base = f"http://127.0.0.1:{port}"
     environment = {**os.environ, "PORT": str(port), "NOTIFY_URL": f"http://127.0.0.1:{serve(notify)}/notify",
-                   "ORCHESTRA_URL": f"http://127.0.0.1:{serve(model)}/subroutiner/v1", "ORCHESTRA_ENV": str(home / "model.env")}
+                   "ORCHESTRA_URL": f"http://127.0.0.1:{serve(model)}/subroutiner/v1", "ORCHESTRA_ENV": str(home / "model.env"),
+                   "CATSEYE_URL": ""}      # nothing is reported to the real catseye
     environment.pop("OMLX_API_KEY", None)
 
     def start():

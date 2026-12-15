@@ -1,0 +1,57 @@
+/* The page fits the phone's screen: the header stays put and only the list under it scrolls. */
+:root {
+  --ink: #1c1c1c; --soft: #666; --paper: #fafaf8; --card: #fff; --line: #e2e2dc;
+  --accent: #2c5fd0; --good: #1f6b3d; --good-bg: #dcefe2; --warn: #9a4310; --warn-bg: #f6dfd3; --idle-bg: #ececE6;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --ink: #ececec; --soft: #a0a0a0; --paper: #17171a; --card: #222226; --line: #36363c;
+          --accent: #86a8ff; --good: #8fd6a8; --good-bg: #1d3a29; --warn: #f0b190; --warn-bg: #4a2a1a; --idle-bg: #2c2c31; }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; overflow: hidden; overscroll-behavior: none; margin: 0; }
+body { touch-action: manipulation; font: 16px/1.5 -apple-system, system-ui, sans-serif; color: var(--ink); background: var(--paper); }
+.screen { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; }
+.screen > :not(.scrolls) { flex: none; }
+.scrolls { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+
+header { padding: calc(14px + env(safe-area-inset-top)) max(18px, env(safe-area-inset-right)) 0 max(18px, env(safe-area-inset-left)); border-bottom: 1px solid var(--line); background: var(--card); }
+.top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; max-width: 720px; margin: 0 auto; }
+h1 { font-size: 20px; margin: 0; }
+.tagline { margin: 0; color: var(--soft); font-size: 14px; }
+nav { display: flex; gap: 4px; max-width: 720px; margin: 10px auto 0; }
+.tab { font: inherit; font-size: 15px; background: none; border: 0; border-bottom: 3px solid transparent; color: var(--soft); padding: 8px 10px; cursor: pointer; }
+.tab.on { color: var(--ink); border-bottom-color: var(--accent); font-weight: 600; }
+
+main { padding: 16px max(18px, env(safe-area-inset-right)) calc(28px + env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left)); }
+section { max-width: 720px; margin: 0 auto; }
+h2 { font-size: 17px; margin: 22px 0 8px; }
+h2:first-child { margin-top: 4px; }
+p { margin: 6px 0; }
+.small { color: var(--soft); font-size: 14px; }
+.error { color: var(--warn); font-weight: 600; }
+
+form { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; max-width: 420px; }
+label { display: block; margin: 12px 0; font-size: 14px; color: var(--soft); }
+input { display: block; width: 100%; margin-top: 4px; font: inherit; font-size: 16px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--ink); }
+button[type=submit] { font: inherit; font-weight: 600; width: 100%; padding: 11px; border: 0; border-radius: 8px; background: var(--accent); color: #fff; cursor: pointer; }
+.quiet { white-space: nowrap; font: inherit; font-size: 14px; background: none; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; color: var(--soft); cursor: pointer; }
+
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin: 10px 0; }
+.card h3 { font-size: 17px; margin: 0 0 2px; overflow-wrap: anywhere; }
+.card h3 .number { color: var(--soft); font-weight: 400; font-size: 14px; margin-left: 6px; }
+.facts { margin: 6px 0 10px; padding: 0; list-style: none; }
+.facts li { margin: 2px 0; }
+.facts b { display: inline-block; min-width: 4.2em; color: var(--soft); font-weight: 600; font-size: 13px; }
+.now { border-radius: 8px; padding: 8px 10px; background: var(--idle-bg); }
+.now.busy { background: var(--good-bg); color: var(--good); }
+.now.held, .now.bad { background: var(--warn-bg); color: var(--warn); }
+.steps { display: flex; gap: 6px; margin: 10px 0 4px; padding: 0; list-style: none; font-size: 13px; }
+.steps li { flex: 1; text-align: center; padding: 6px 4px; border-radius: 6px; border: 1px solid var(--line); color: var(--soft); }
+.steps li.here { border-color: var(--accent); color: var(--ink); font-weight: 600; box-shadow: inset 0 0 0 1px var(--accent); }
+.steps li.past { background: var(--good-bg); color: var(--good); border-color: transparent; }
+.notice { border-left: 4px solid var(--accent); background: var(--card); padding: 10px 14px; border-radius: 0 8px 8px 0; margin: 10px 0; }
+.say { display: block; margin: 6px 0 0; padding: 8px 10px; border-radius: 8px; background: var(--idle-bg); font: 14px ui-monospace, Menlo, monospace; overflow-wrap: anywhere; }
+table { border-collapse: collapse; width: 100%; font-size: 15px; }
+td { vertical-align: top; padding: 7px 10px 7px 0; border-bottom: 1px solid var(--line); }
+td:first-child { white-space: nowrap; }
+td code { font: 13px ui-monospace, Menlo, monospace; background: var(--idle-bg); padding: 1px 5px; border-radius: 4px; }

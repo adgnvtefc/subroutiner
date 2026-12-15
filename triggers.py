@@ -10,6 +10,10 @@ DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]   # in datetime.weekday
 WEEKDAYS = DAYS[:5]
 TIMED = ("once", "daily")
 REPEATING = ("daily",)
+# Each trigger in plain words, for the engine's page.
+ABOUT = {"once": "One time, at a date and time you give.",
+         "daily": "Every day at a time you give, or only on the days of the week you pick.",
+         "message": "Whenever a message arrives, by text or typed into the engine."}
 
 
 def message(config, event):
