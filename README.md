@@ -59,6 +59,7 @@ orchestra runs the "reminders" agent in that session (agents/reminders.md)
 | `textbot.py` | Sends a text through textbot's notify service. |
 | `agents/reminders.md`, `tools.py` | The agent and its tools. orchestra loads and runs these; each tool only passes the call to the engine. |
 | `say.py` | The same door textbot uses, from the terminal. |
+| `link_textbot.py` | Run once per person: gives the engine and textbot their shared token and lists the person for it. |
 | `web.py`, `web/`, `accounts.py`, `account.py` | The page, and who can sign in to it. |
 | `catseye.py`, `env.py` | Reporting to catseye; reading and writing private files. |
 
