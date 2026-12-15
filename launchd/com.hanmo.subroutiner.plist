@@ -9,7 +9,7 @@
 		<string>/usr/bin/python3</string>
 		<string>-u</string>
 		<string>engine.py</string>
-		<string>__HOME__/.subroutiner/pipelines.json</string>
+		<string>__HOME__/.subroutiner</string>
 	</array>
 	<key>EnvironmentVariables</key>
 	<dict>

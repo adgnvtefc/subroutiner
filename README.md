@@ -1,218 +1,138 @@
 # subroutiner
 
-Runs subroutines: pipelines of **trigger → process → output**, fed by inputs. There are two ways
-to make one, and one system that runs them. Write it by hand in the pipeline file, or text the bot:
+Keeps people's reminders and texts each one when its time comes. A reminder is the one kind of
+subroutine there is for now: fixed words, sent at fixed times. One reminder can hold several
+texts ("stretch" on weekdays at 7, "call home" on Sundays at 6).
 
-> remind me at 10 pm tomorrow to buy groceries
-> text me every morning at 8 am the weather forecast for new york city
-> what do i have scheduled · cancel #2 · STOP
+You make and change reminders by talking: text the bot, or type to `say.py`. There is no file
+to edit by hand, so every reminder is made the same way and kept in the same place.
 
-However it was made, it runs by the same rules, and where it is (its next time, its runs) is saved
-in the same file after every run. Each person can see their own on the engine's page.
+## How a text becomes a reminder
 
-| File | Its job |
+```
+you text the bot
+   │
+textbot ── hands the text to the engine, with its notes on your latest messages
+   │
+engine (incoming.py)
+   1. STOP / START ............ handled at once, no model
+   2. the bot's last message is waiting for your answer ("reply yes to set it")
+        └─ straight to that reminder's session
+   3. otherwise one model call sorts the text into a fixed answer:
+        none ..... ordinary chat: the engine passes, textbot's chatbot answers
+        list ..... the engine lists your reminders itself
+        new ...... a new session in your symphony
+        change N . reminder N's own session
+   │
+orchestra runs the "reminders" agent in that session (agents/reminders.md)
+   the agent can do four things, each checked by the engine:
+     set_reminder ......... write a draft            -> you are shown it, and asked to reply yes
+     confirm_reminder ..... you said yes             -> it is set
+     cancel_reminder ...... you want it gone
+     not_about_reminders .. this text isn't about it -> back to step 3
+```
+
+- **One symphony per person, one session per reminder.** The session is the conversation that
+  made the reminder. Changing it later continues the same session. The book records which
+  session each reminder has, and the session is told which reminder it is.
+- **What you're told is written by code, from the book**, never by the model: "Not set yet. #3:
+  ...", "Set. #3: ...", "Cancelled #3." So what you read is what will be sent.
+- **Nothing is set without your yes.** A draft sends nothing. While a change is waiting for
+  your yes, the old times keep running.
+- **Every answer carries a note**: a category from a fixed list (`proposed`, `asked`, `said`,
+  `confirmed`, `cancelled`, `listed`, `stopped`, `started`, `chat`, and `delivered` for a
+  reminder going out), plus the reminder and session. textbot keeps the notes beside its copy
+  of the conversation, without the words, and sends the latest back with your next text. That
+  is how "yes" finds its draft.
+- **Each time a reminder is sent**, a line is added to its session ("Sent Tue Dec 16 at 7:00
+  AM: "stretch""), with no model call.
+
+## Files
+
+| File | What it is |
 |---|---|
-| `engine.py` | Loads the pipelines and runs each one whose trigger matches an event. Start here. |
-| `inputs.py` | Where events come from: `clock` (every minute), `cli` (typed lines), `textbot` (texts people send the bot). |
-| `triggers.py` | When a pipeline runs: `message`, `once` (a date and time), `daily` (a time, on some or all days). |
-| `manage.py` | The `manage` process: reads one text with the model and makes, lists or cancels the sender's subroutines. |
-| `ask.py`, `tools.py` | The `ask` process: the model writes the text each run, and may use a tool (`weather`). |
-| `outputs.py` | Where text goes: `print`, `reply` (back to the sender), `textbot` (a text, through the outbox). |
-| `book.py` | What's kept between runs, in `book.json`: texted subroutines, where every pipeline is, the outbox, who said STOP. |
-| `orchestra.py` | The one place a model is called, through orchestra's gateway. |
-| `web.py`, `health.py`, `env.py` | The local web server, `/health`, and reading and writing private files. |
-| `web/` | The page: `index.html`, `app.js` (turns the engine's data into plain sentences), `style.css`. |
-| `accounts.py`, `account.py` | Who can sign in to the page, and the script that makes an account. |
-| `catseye.py` | Tells catseye that something happened (never who or what). |
-| `link_textbot.py` | One-time set-up of the link with textbot. |
+| `engine.py` | Starts everything. Does the agent's four tools, and every minute sends what is due. |
+| `reminder.py` | What a reminder is: checking entries, when each is due, saying one in words. |
+| `book.py` | The saved state, `book.json`. |
+| `incoming.py` | Where an incoming text goes (the three steps above), and the replies. |
+| `orchestra.py` | Asks orchestra's gateway: the sorting call, sessions, notes. |
+| `textbot.py` | Sends a text through textbot's notify service. |
+| `agents/reminders.md`, `tools.py` | The agent and its tools. orchestra loads and runs these; each tool only passes the call to the engine. |
+| `say.py` | The same door textbot uses, from the terminal. |
+| `web.py`, `web/`, `accounts.py`, `account.py` | The page, and who can sign in to it. |
+| `catseye.py`, `env.py` | Reporting to catseye; reading and writing private files. |
 
-## Run
+## Run it
 
-```bash
-python3 engine.py pipelines.example.json
-```
-
-Then type `remind me in 2 minutes to stretch`. Python 3.9 standard library only.
+It runs under launchd as `com.hanmo.subroutiner` (`launchd/install.sh`), on the Mac's own
+Python 3.9 with nothing installed:
 
 ```bash
-hotel test
+/usr/bin/python3 engine.py ~/.subroutiner
 ```
 
-runs the lint and the unit tests (`python3 -m unittest`); `hotel test --full` adds the end-to-end
-test, which starts the real program with a stand-in model and textbot (about a minute).
+It needs orchestra's gateway running (port 8001), with the symphony routes.
 
-As a service (starts at login, restarts if it stops): `./launchd/install.sh`
-
-## The page
-
-`http://127.0.0.1:8796/` on the Mac. It has two tabs:
-
-- **Yours**: after signing in, your own subroutines. Each one says when it runs, what it sends and
-  where, where it is right now (waiting, writing, sending), when it runs next, and how its last run
-  went. Below them: texts written and waiting to go, and the texts sent to you lately (when and
-  which, never the words).
-- **What you can set up**: the kinds of subroutine you can ask for by text, with an example text
-  for each, how to list, cancel, STOP and START, and the parts every pipeline is made of. No
-  sign-in needed.
-
-You sign in with your phone number and a password. Make an account on the Mac:
+Try it without texting anyone. Replies are printed; reminders you set are real:
 
 ```bash
-python3 account.py NAME
+/usr/bin/python3 say.py me
 ```
 
-`NAME` is what textbot calls the person under `"chat"` in its `contacts.json`; their number is
-read from there and never printed. It asks for the password at a prompt that doesn't show it.
-Running it again replaces the password. The engine needs no restart. Add `--operator` for the
-person who runs the Mac: they also see the pipelines that belong to no one (the plumbing in the
-pipeline file, like `by-text`). The design is in `docs/accounts-plan.md`.
+Tests: `hotel test` (lint, and the unit tests with a fake clock, a scripted agent and a pretend textbot).
 
-A pipeline written by hand shows on a person's page if it says `"owner": "NAME"` (and, if you
-like, a `"label"`).
+## Ports and health
 
-## How a text becomes a subroutine
+`PORT` (8796), on 127.0.0.1 only.
 
-1. textbot's chatbot offers each text from someone it answers to the engine first:
-   `POST /message {"from": name, "text": …}`. The engine answers `{"reply": text}` if a pipeline
-   took it (textbot sends that reply) or `{"reply": null}` (textbot's chat model answers as before).
-2. The `by-text` pipeline takes it if the sender is in its `from` list: its `manage` process makes
-   one model call with three tools, `schedule`, `cancel` and `show`. No tool call means it wasn't
-   about subroutines.
-3. Code, not the model, checks the date and time, writes the reply ("Set #1: …"), and adds the
-   subroutine to `book.json`: a `once` or `daily` trigger, a `template` (fixed words) or `ask`
-   (the model writes it each time) process, and a `textbot` output to the person who asked.
-4. When its minute comes, its text goes into the outbox and from there to textbot's notify
-   service, the only way a text leaves.
-
-`STOP` and `START` (any capitals, with or without a full stop) are handled by the engine with no
-model: STOP holds every subroutine and queued text for that person until they text START.
-
-## Port, health and API
-
-`PORT` (default 8796), on 127.0.0.1 only.
-
-- `GET /health`: `ok`, or `issues: …` (the clock fell behind, a run has been going over 10 minutes,
-  N pipelines failed on their last run, texts stuck in the outbox, textbot refuses the engine's
-  token, the last text wasn't sent or may not have gone out).
-  Counts only. Registered on monitor-hub.
-- `GET /api/status`: every subroutine and where it is (`waiting`, `processing`, `sending`, `done`,
-  `stopped`), the outbox, and the last 30 sends (who and when, never the words). monitor-hub's
-  subroutiner page draws this.
-- `GET /api/kinds`: the kinds of subroutine there are, in plain words. The page's second tab draws this.
-- `GET /api/me`: the signed-in person's own subroutines, waiting texts and recent sends. Needs
-  their sign-in token.
-- `POST /api/sign-in` `{"number", "password"}` → `{"token"}`; `POST /api/sign-out`.
-- `POST /message`: for textbot only; needs the shared token.
-
-## catseye events
-
-The engine posts these to catseye's collector (site `subroutiner`). They say that something
-happened and what kind, never who, never a label, never a text's words. Set `CATSEYE_URL` to
-nothing to turn them off; the tests and the end-to-end test never send any.
-
-| Event | When | Fields |
-|---|---|---|
-| `subroutine_made` | someone made one by text | `when` (`once`/`daily`), `writes` (`fixed`/`model`) |
-| `subroutine_ran` | a scheduled run finished | `ok`, `when`, `writes`, `late` |
-| `subroutine_cancelled` | someone cancelled one by text | `when` |
-| `sign_in` | someone tried to sign in to the page | `ok` |
+| | |
+|---|---|
+| `GET /health` | `ok`, or `issues: ...` (a send that may not have gone out, orchestra not answering, the clock behind, no link to textbot). monitor-hub lists it. |
+| `GET /` | The page. Sign in with your phone number and password to see your own reminders. |
+| `GET /api/kinds`, `GET /api/me` | What the page shows. `/api/me` needs a sign-in. |
+| `POST /message` | A text someone sent: `{"from", "text", "recent"}` -> `{"reply", "note"}`. Needs textbot's token, or this run's own. |
+| `POST /tool` | The agent using a tool. Needs this run's own token. |
 
 ## Data
 
-`~/.subroutiner/` (owner-only):
+In `~/.subroutiner/`, this account only:
 
-- `pipelines.json`: the hand-written pipelines and which inputs are on.
-- `book.json`: texted subroutines, where every pipeline is (its next time, its runs), the outbox,
-  who said STOP. It holds what people asked to be reminded of.
-- `accounts.json`: each account's name, phone number and password hash. Never the password.
-- `env`: `TEXTBOT_TOKEN`, the token shared with textbot.
-- `engine.log`: `print` output and errors.
+- `book.json`: the reminders (see `book.py`).
+- `env`: `TEXTBOT_TOKEN=...`, shared with textbot (its `NOTIFY_TOKEN_SUBROUTINER`). Without it nothing can be sent, and `/health` says so.
+- `running.json`: where the running engine listens and a token made fresh at each start. `tools.py` and `say.py` read it.
+- `accounts.json`: who can sign in to the page. Make one with `python3 account.py NAME`.
 
-## Linking to textbot
+The conversations themselves are orchestra's: `~/.orchestra/subroutiner/symphonies/<person>/sessions/`.
 
-```bash
-python3 link_textbot.py NAME
-```
+## Sending rules
 
-`NAME` is what textbot calls the person under `"chat"` in its `contacts.json`. It makes one token
-and puts it in textbot's `.env` (`NOTIFY_TOKEN_SUBROUTINER`) and `~/.subroutiner/env`, lists the
-person under `"subroutiner"` in textbot's contacts, and adds the `textbot` input and the `by-text`
-pipeline to `~/.subroutiner/pipelines.json`. It prints no number and no token. Then restart
-textbot (notify and the chatbot) and the engine. Only people in `by-text`'s `from` list can make
-subroutines, and each can only see, cancel and be texted by their own.
+- A text is sent in the minute it is due. If textbot is down, or texted that person within the
+  last 5 minutes, it is tried again each minute for up to an hour, then dropped as missed.
+- A text that may have gone out is never sent again. The engine writes "sending" before each
+  send, so even a crash mid-send can't cause a second one.
+- STOP holds everything for that person until START.
+- A reminder texts only its owner: the person whose message made it.
 
-## Rules it keeps
+## Tailnet or public
 
-- **A text is never sent twice.** That rule wins over "always delivered":
-  - A subroutine's next time is moved on only in the same save that queues its text, and nothing
-    is locked or changed while the model writes. Stop the engine at any point and the run is
-    neither lost nor repeated.
-  - A text is marked "sending" before the send. If the engine stops mid-send, it's noted as
-    "unknown" and not sent again.
-  - What textbot's notify answers decides the rest. *Certainly not sent* (this person was texted
-    under 5 minutes ago, notify isn't running, or it refuses the engine's token): the text waits
-    and is tried again each minute. *Might have been sent* (Messages failed or timed out, or no
-    answer came back in time): it's noted as "unknown" and dropped, and `/health` says the last
-    text may not have gone out. *Never can be* (unknown contact): dropped, and noted.
-- **One system.** A pipeline written by hand and one made by text are run by the same code and
-  remembered in the same file. Stop the engine and start it again, and both pick up where they
-  were. The only differences are where the definition lives (`pipelines.json` or `book.json`) and
-  so how it's removed (edit the file, or text "cancel #2"). Editing a hand-written pipeline's
-  trigger starts it afresh.
-- **Missed times.** A one-time subroutine always runs, marked "(Late: …)" if over 5 minutes late.
-  A repeating one runs if under an hour late; older ones are skipped, so a week off doesn't send a
-  week of forecasts.
-- **A failed run** (the model is down) is tried again on the next two minutes. After that a
-  repeating one waits for its next time; a one-time one texts the person that it couldn't be
-  written, by name, and ends.
-- **Cancelling** also drops that subroutine's text if it was still waiting to go, and one
-  cancelled while the model is writing sends nothing.
-- **Who.** Only people in `by-text`'s `from` list can make subroutines. A subroutine's owner and
-  who it texts come from who sent the text, never from the model; the model only picks a tool and
-  its arguments, and every argument is checked in code.
-- **textbot's limits apply.** One text per person per 5 minutes, 300 characters. The outbox waits
-  out the 5 minutes; longer text is cut with "…".
-- **A cut-off model reply is never used**, so the model's unfinished thinking can't be texted.
-- **The web server** answers on 127.0.0.1 only, and only requests addressed to `127.0.0.1` or
-  `localhost` (so a web page can't reach it through a browser). `/message` needs the token.
-- At most 20 subroutines per person.
+Neither: it answers on this Mac only. The page isn't reachable from a phone yet.
+
+## catseye events
+
+Sent as site `subroutiner`: `subroutine_made {entries}`, `subroutine_cancelled {}`,
+`subroutine_ran {ok}`, `sign_in {ok}`. Never who, never words.
 
 ## Exceptions and flags
 
-- **Every text from someone in `from` costs one extra model call** (about 2 s) before the chat
-  model answers, and orchestra records it under the app `subroutiner`. Set `ORCHESTRA_URL` to
-  `http://127.0.0.1:8001/subroutiner/ephemeral/v1` to keep nothing.
-- **Open-Meteo** (`tools.py`): the `weather` tool sends the place name to api.open-meteo.com, with
-  no key. It's a dependency not yet agreed.
-- **The catseye events above were chosen by the agent that built them** and haven't been
-  approved one by one. Page views aren't counted: that needs catseye's script, loaded from another
-  address, and the page loads nothing from anywhere but the engine.
-- **The page is only reachable on the Mac** (127.0.0.1). Opening it from a phone needs
-  `tailscale serve` and a change to which addresses the server answers to: not done, not decided.
-- **Passwords are hashed with PBKDF2-HMAC-SHA256 (600,000 rounds), not scrypt.** The Mac's own
-  Python (3.9, which launchd runs the engine with) has no scrypt. Both are standard-library.
-- **Sign-ins are kept in memory.** Restarting the engine signs everyone out; they sign in again.
-- **The password travels to 127.0.0.1 without HTTPS**, which is fine on the Mac itself and must
-  change before the page is served anywhere else.
-- **The on-screen keyboard isn't handled** the way the phone rules ask (the screen gliding up with
-  it). The page fits a phone screen and only its list scrolls, but it can't be opened on one yet.
-- **A hand-written pipeline isn't in the list a person gets by text** ("what do i have
-  scheduled"), and can't be cancelled by text. It is on their page.
-- **One text only.** The engine can't ask a follow-up question ("what time?"); it replies with
-  what's missing and the person texts again in full.
-- **A reminder the parser misses goes to the chat model.** textbot tells that model it can't set
-  reminders and must say so (`NO_REMINDERS` in textbot's `bot.py`); without that note the local
-  model was seen writing a fake "Set #2" reply. Only a reply from the engine means something was set.
-- **`/api/status` has no token**: any program on this Mac can read everyone's labels ("buy
-  groceries"), and monitor-hub shows them to the tailnet. The page's sign-in protects `/api/me`,
-  not this.
-- No quiet hours; queued texts never expire (a text held by STOP goes out on START, however late).
-- **When Messages is failing, texts are lost, not delayed.** notify answers the same (502) whether
-  Messages refused a text or took too long over it, so the engine can't tell if it left, and
-  doesn't risk sending it twice. If notify said which, the refused ones could be retried.
-- **Clock changes.** Times are this Mac's local time. On the night clocks go back, something set
-  between 1 and 2 AM can run an hour early; on the night they go forward, a 2:30 AM one runs at 3.
-- The time is the model's reading of the text; code only checks it's real and not in the past.
-  The "Set #N" reply says exactly what was set.
-- Under launchd there is no terminal, so the `cli` input ends at once.
-- The engine reads the model's key from `~/projects/harness/.env`.
+- **catseye drops these events** until `subroutiner` is added to its site list, which needs Hanmo's approval.
+- **Sorting isn't recorded.** The one model call that sorts each text goes through orchestra's
+  keep-nothing path, since most texts it sees are ordinary chat. Reminder conversations are kept, as sessions.
+- **A daily reminder's session grows** by one line per text sent. orchestra has no trimming of long sessions yet.
+- **The agent is the local model** and can misread a request. The guard is that you are shown
+  the draft, written by code, before anything is set.
+- **Each model call is capped** (`max_tokens: 1500` in the agent file). A reply cut off there is
+  never sent to anyone; the text is answered by the chatbot instead.
+- **`tools.py` runs inside orchestra's process**, not the engine's, and reads `running.json` to reach the engine.
+- **Passwords use PBKDF2**, not scrypt: the Mac's Python has no scrypt. Sign-ins are kept in memory, so a restart signs everyone out.
+- **The page's keyboard glide** (phone_app_dev_considerations) isn't built: the only text fields are on the sign-in form.
+- **monitor-hub's unmerged tile for the old engine** read `/api/status`, which is gone.
