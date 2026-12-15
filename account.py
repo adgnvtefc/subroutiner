@@ -32,9 +32,10 @@ def make(name, textbot=TEXTBOT, accounts=None, ask=getpass.getpass):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
+    names = sys.argv[1:]
+    if len(names) != 1:
         sys.exit(__doc__)
     try:
-        print(make(sys.argv[1]))
+        print(make(names[0]))
     except (OSError, ValueError) as e:
         sys.exit(str(e))
