@@ -3,6 +3,7 @@ Every model call and every agent goes through here; nothing else in the engine r
 
 Each person has a symphony in orchestra, named after them, and each reminder has one session
 in it: the conversation that made it. orchestra runs those sessions; this file only asks.
+textbot keeps the person's chat in the same symphony, as one more session (its chat.py).
 """
 import json
 import os
@@ -19,6 +20,10 @@ AGENT = "reminders"                                   # agents/reminders.md, her
 PROJECT = str(Path(__file__).resolve().parent)        # where orchestra finds agents/ and tools.py
 MODEL = "Qwen3.8-27B-MLX-8bit"
 SORT_SECONDS, TURN_SECONDS = 60, 100   # textbot waits 120 s for the engine, so the engine gives up first
+# Said by whichever of subroutiner and textbot meets a person first; orchestra shows it to every session.
+# textbot's chat.py says the same words.
+CONDUCTOR = ("# {name}\nThis symphony is one person, {name}. Their chat with textbot is one session here, "
+             "and each reminder subroutiner sends them is another.\n")
 
 
 def post(path, body, seconds):
@@ -42,9 +47,7 @@ def ask(messages):
 def start(person, message):
     """A new session in the person's symphony (made now if this is their first), and its first
     turn. Returns {"session", "answer", "outcome"}."""
-    post(f"/{APP}/symphonies", {"name": person, "agents": [AGENT], "conductor":
-         f"# {person}'s reminders\nEach session here is the conversation about one reminder that subroutiner sends {person}.\n"},
-         SORT_SECONDS)
+    post(f"/{APP}/symphonies", {"name": person, "agents": [AGENT], "conductor": CONDUCTOR.format(name=person)}, SORT_SECONDS)
     return post(f"/{APP}/symphonies/{quote(person, safe='')}/sessions", {"agent": AGENT, "project": PROJECT, "message": message}, TURN_SECONDS)
 
 

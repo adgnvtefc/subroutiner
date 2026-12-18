@@ -32,7 +32,8 @@ orchestra runs the "reminders" agent in that session (agents/reminders.md)
      not_about_reminders .. this text isn't about it -> back to step 3
 ```
 
-- **One symphony per person, one session per reminder.** The session is the conversation that
+- **One symphony per person, one session per reminder.** textbot keeps the person's ordinary
+  chat in the same symphony, as one more session. The session is the conversation that
   made the reminder. Changing it later continues the same session. The book records which
   session each reminder has, and the session is told which reminder it is.
 - **What you're told is written by code, from the book**, never by the model: "Not set yet. #3:
