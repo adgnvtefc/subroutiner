@@ -95,6 +95,7 @@ def describe(entry):
 # "example"). "say" is how the choices are written in a text to the bot, as in
 # "every weekday at 7 am text me: stretch".
 TEMPLATE = {
+    "id": "text-reminder",     # its address on the page: #templates/text-reminder
     "name": "Text reminder",
     "what": "Texts you words you choose, at times you choose. One reminder can hold several "
             "at once: different words at different times on different days.",

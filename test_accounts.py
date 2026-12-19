@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 import account
-from accounts import ATTEMPTS, SESSION, Accounts, TooManyError, digits
+from accounts import ATTEMPTS, CEILING, SESSION, Accounts, TooManyError, digits
 
 NUMBER = "+15550100199"          # a made-up number (555-01xx numbers are kept for examples)
 PASSWORD = "correct horse"
@@ -53,11 +53,20 @@ class TestAccounts(unittest.TestCase):
 
     def test_too_many_tries_in_a_minute_are_refused_even_with_the_right_password(self):
         for _ in range(ATTEMPTS):
-            self.accounts.sign_in(NUMBER, "wrong")
+            self.accounts.sign_in(NUMBER, "wrong", caller="stranger")
         with self.assertRaises(TooManyError):
-            self.accounts.sign_in(NUMBER, PASSWORD)
+            self.accounts.sign_in(NUMBER, PASSWORD, caller="stranger")
+        self.assertIsNotNone(self.accounts.sign_in(NUMBER, PASSWORD, caller="me"))   # a stranger guessing doesn't lock me out
         self.time += 61
-        self.assertIsNotNone(self.accounts.sign_in(NUMBER, PASSWORD))
+        self.assertIsNotNone(self.accounts.sign_in(NUMBER, PASSWORD, caller="stranger"))
+
+    def test_everyone_together_has_a_ceiling(self):
+        for i in range(CEILING):
+            self.accounts.sign_in(NUMBER, "wrong", caller=f"caller {i}")
+        with self.assertRaises(TooManyError):
+            self.accounts.sign_in(NUMBER, PASSWORD, caller="me")
+        self.time += 61
+        self.assertIsNotNone(self.accounts.sign_in(NUMBER, PASSWORD, caller="me"))
 
     def test_an_account_made_while_the_engine_runs_works_at_once_and_a_new_password_replaces_the_old(self):
         self.accounts.add("friend", "+15550100123", "another password")

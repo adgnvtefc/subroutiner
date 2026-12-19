@@ -85,7 +85,12 @@ Tests: `hotel test` (lint, and the unit tests with a fake clock, a scripted agen
 
 ## Ports and health
 
-`PORT` (8796), on 127.0.0.1 only.
+Two ports, both on 127.0.0.1 only:
+
+- `PORT` (8796): everything below. It refuses a request addressed to any name but `127.0.0.1` or `localhost`.
+- `PAGE_PORT` (8797): the public server, for Tailscale Funnel. Only `/health`, the page and its `/api/`: the doors (`/message`, `/tool`) aren't on it, so nothing outside can reach them. Its answers may be read by the page on `PAGE_ORIGIN` (default `https://adgnvtefc.github.io`).
+
+Each port serves 64 (local) or 32 (public) connections at once and closes any more straight away; a connection silent for 30 s (local) or 10 s (public) is dropped. Sign-in allows 10 tries a minute per caller (on the public port, the address Funnel adds last to `X-Forwarded-For`) and 60 a minute for everyone together.
 
 | | |
 |---|---|
@@ -118,7 +123,7 @@ The conversations themselves are orchestra's: `~/.orchestra/subroutiner/symphoni
 
 ## Tailnet or public
 
-Neither: it answers on this Mac only. The page isn't reachable from a phone yet.
+Not yet either: both ports answer on this Mac only. `PAGE_PORT` is ready to be made public through Tailscale Funnel, for the page on GitHub Pages, because people without an account should be able to see what it can do. Nothing else may ever be passed to Funnel.
 
 ## catseye events
 

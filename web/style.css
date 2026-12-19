@@ -110,3 +110,20 @@ button[type=submit] { font: inherit; font-weight: 600; width: 100%; padding: 11p
 .result.bad { color: var(--warn); }
 .creator { margin-bottom: 14px; }
 .doc + .doc { margin-top: 0; }
+
+/* Under the sign-in box: a way in for people without an account. */
+.capabilities { display: block; max-width: 420px; margin: 12px 0; padding: 11px; text-align: center; border: 1px solid var(--line);
+                border-radius: 8px; background: var(--card); color: var(--accent); font-weight: 600; text-decoration: none; }
+.capabilities:hover { background: var(--idle-bg); }
+
+/* The templates as a list: a name and an arrow to its page. Then what a subroutine is. */
+.listing { display: block; border: 1px solid var(--line); border-radius: 12px; background: var(--card); overflow: hidden; }
+.entry { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 15px 18px; color: var(--ink);
+         text-decoration: none; font-size: 17px; font-weight: 600; }
+.entry + .entry { border-top: 1px solid var(--line); }
+.entry:hover { background: var(--idle-bg); }
+.arrow { color: var(--accent); font-size: 20px; }
+.about { margin-top: 18px; padding: 14px 18px; border-radius: 12px; background: var(--idle-bg); }
+.about h2 { margin: 0 0 6px; font-size: 16px; }
+.about p { margin: 0; color: var(--soft); }
+.back { display: inline-block; margin: 2px 0 12px; color: var(--accent); text-decoration: none; font-size: 15px; }

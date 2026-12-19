@@ -1,4 +1,14 @@
-"""The engine's one small web server, on 127.0.0.1 only: nothing off this Mac can reach it.
+"""The engine's small web servers, on 127.0.0.1 only. Two of them, on two ports:
+
+  - the local one (PORT): everything below. Only this Mac can reach it, and it refuses any
+    request addressed to another name.
+  - the public one (PAGE_PORT): the page and its /api/ only, for Tailscale Funnel to pass on from
+    the internet. The doors (/message, /tool) aren't on it at all, so nothing outside can reach
+    them, whatever it sends. Its callers are told apart by the address Funnel adds, so one
+    stranger's sign-in guesses don't lock anyone else out.
+
+Each server takes a limited number of connections at once and drops one that goes quiet, so a
+flood can't take over the engine, which also sends the reminders.
 
     GET  /               the page: sign in, your subroutines, and the templates (the files in web/)
     GET  /health         "ok" or "issues: ...", for monitor-hub
@@ -21,6 +31,8 @@ from typing import Callable, Optional
 from accounts import TooManyError
 
 MAX_BODY = 16384   # bytes of JSON we're willing to read
+CONNECTIONS = {"local": 64, "public": 32}   # connections served at once; one more is closed straight away
+QUIET = {"local": 30, "public": 10}         # seconds a connection may sit silent before it's dropped
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8"}
 # The page may load scripts, styles and data from this server only. Its sign-in token sits in the
 # browser's storage, where an injected script could read it; this is the guard against one running.
@@ -46,13 +58,27 @@ class Page:
 
 
 class Handler(BaseHTTPRequestHandler):
-    timeout = 30     # seconds a connection may sit silent before it's dropped
+    def setup(self):
+        self.timeout = QUIET[self.server.kind]
+        super().setup()
 
     def local(self):
-        """Whether the request was addressed to this Mac by its local name. A web page elsewhere
-        that tricks a browser into calling us arrives with its own site's name, and is refused."""
+        """Whether the request may be answered. The local server answers only requests addressed
+        to this Mac by its local name: a web page elsewhere that tricks a browser into calling it
+        arrives with its own site's name, and is refused. The public server is meant to be
+        reached from elsewhere, and holds nothing more than the internet may see."""
+        if self.server.site.origin:
+            return True
         here = self.server.server_address[1]
         return self.headers.get("Host", "") in (f"127.0.0.1:{here}", f"localhost:{here}")
+
+    def caller(self):
+        """Who is asking, for counting sign-in tries. On the public server, the address Funnel adds
+        last to X-Forwarded-For (earlier entries could be anything the caller made up)."""
+        if not self.server.site.origin:
+            return "here"
+        forwarded = self.headers.get("X-Forwarded-For", "").split(",")[-1].strip()
+        return forwarded or self.client_address[0]
 
     def bearer(self):
         header = self.headers.get("Authorization", "")
@@ -118,7 +144,7 @@ class Handler(BaseHTTPRequestHandler):
         if data is None or not isinstance(data.get("number"), str) or not isinstance(data.get("password"), str):
             return BAD_REQUEST, {"error": "send your phone number and password"}
         try:
-            signed = page.accounts.sign_in(data["number"], data["password"])
+            signed = page.accounts.sign_in(data["number"], data["password"], self.caller())
         except TooManyError:
             return TOO_MANY, {"error": "Too many tries. Wait a minute, then try again."}
         if page.report:
@@ -126,6 +152,24 @@ class Handler(BaseHTTPRequestHandler):
         if not signed:
             return UNAUTHORIZED, {"error": "That number and password don't match."}
         return OK, {"token": signed}
+
+    def do_OPTIONS(self):
+        """The browser asking first whether the page on GitHub Pages may call the public server."""
+        if not self.server.site.origin:
+            return self.answer(NOT_FOUND, "not found")
+        self.send_response(204)
+        self.cross_site()
+        self.send_header("Access-Control-Allow-Methods", "GET, POST")
+        self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
+        self.send_header("Access-Control-Max-Age", "600")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def cross_site(self):
+        """On the public server, let the page's own site (and only it) read the answers."""
+        if self.server.site.origin:
+            self.send_header("Access-Control-Allow-Origin", self.server.site.origin)
+            self.send_header("Vary", "Origin")
 
     def answer(self, status, body, kind=None):
         if isinstance(body, bytes):
@@ -140,6 +184,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Cache-Control", "no-store")     # nothing a person sees is kept by the browser
+        self.cross_site()
         self.end_headers()
         self.wfile.write(data)
 
@@ -153,17 +198,46 @@ class Site:
     gets: dict
     posts: dict
     page: Optional[Page]
+    origin: Optional[str] = None     # the public server's: the one site whose page may call it
 
 
-def serve(port, gets, posts=None, page=None):
+class Server(ThreadingHTTPServer):
+    """A thread per connection, but only so many at once: past that, a new one is closed at once."""
+
+    def __init__(self, address, kind):
+        self.kind = kind
+        self.slots = threading.BoundedSemaphore(CONNECTIONS[kind])
+        super().__init__(address, Handler)
+
+    def process_request(self, request, client_address):
+        if not self.slots.acquire(blocking=False):
+            return self.shutdown_request(request)
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
+
+
+def serve(port, gets, posts=None, page=None, origin=None):
     """Answer on 127.0.0.1:port, in a background thread.
 
-    `gets`: {path: function() -> text or a dict (sent as JSON)}. Anyone on this Mac can ask.
+    `gets`: {path: function() -> text or a dict (sent as JSON)}.
     `posts`: {path: (tokens, function(data) -> (status, dict))}. A request needs
     "Authorization: Bearer <one of that path's tokens>".
     `page`: a Page. With it, the page is served and people can sign in.
+    `origin`: makes this the public server, which the page at that site (e.g.
+    "https://adgnvtefc.github.io") may call. It can't have posts: the doors stay local.
     """
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    server.site = Site(gets, posts or {}, page)
+    if origin and posts:
+        raise ValueError("the doors (posts) are never on the public server")
+    server = Server(("127.0.0.1", port), "public" if origin else "local")
+    server.site = Site(gets, posts or {}, page, origin)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server

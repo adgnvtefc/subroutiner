@@ -2,6 +2,7 @@
 in, the agent using a tool), and the page people sign in to."""
 import json
 import tempfile
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -15,6 +16,71 @@ from fakes import World, daily
 TOKEN, RUN = "textbot-token", "this-runs-token"
 HERE = Path(__file__).resolve().parent
 ME, FRIEND = ("+15550100199", "my password"), ("+15550100123", "their password")     # made-up numbers
+
+
+class TestPublic(unittest.TestCase):
+    """The public server, the one Funnel passes the internet to: the page and its /api/ only."""
+
+    def setUp(self):
+        self.world = World()
+        self.accounts = Accounts(Path(tempfile.mkdtemp()) / "accounts.json", rounds=1000)
+        self.accounts.add("me", *ME)
+        engine = self.world.engine
+        page = web.Page(web.folder(HERE / "web"), self.accounts, {"/api/me": engine.mine}, engine.report, {"/api/create": engine.create})
+        self.server = web.serve(0, {"/health": engine.health, "/api/templates": lambda: [reminder.TEMPLATE]},
+                                page=page, origin="https://pages.example")
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    def ask(self, path, data=None, token="", method=None, headers=()):
+        body = json.dumps(data).encode() if data is not None else None
+        request = urllib.request.Request(self.url + path, data=body, method=method,
+                                         headers={"Authorization": f"Bearer {token}", "Host": "mac.example.ts.net", **dict(headers)})
+        try:
+            with urllib.request.urlopen(request, timeout=3) as r:
+                return r.status, dict(r.headers), r.read().decode()
+        except urllib.error.HTTPError as e:
+            return e.code, dict(e.headers), e.read().decode()
+
+    def test_the_doors_are_not_here_whatever_is_sent(self):
+        for path in ("/message", "/tool"):
+            self.assertEqual(self.ask(path, {"from": "me", "text": "hi"}, token=TOKEN)[0], 404)
+        with self.assertRaises(ValueError):
+            web.serve(0, {}, {"/message": ((TOKEN,), lambda data: (200, {}))}, origin="https://pages.example")
+
+    def test_the_page_and_its_api_answer_from_another_name_and_to_its_own_site_only(self):
+        status, headers, body = self.ask("/api/templates")
+        self.assertEqual((status, headers["Access-Control-Allow-Origin"]), (200, "https://pages.example"))
+        status, headers, _ = self.ask("/api/create", method="OPTIONS")
+        self.assertEqual(status, 204)
+        self.assertEqual(headers["Access-Control-Allow-Headers"], "Authorization, Content-Type")
+        signed = json.loads(self.ask("/api/sign-in", {"number": ME[0], "password": ME[1]})[2])["token"]
+        status, _, body = self.ask("/api/create", {"entries": [daily("stretch")]}, token=signed)
+        self.assertEqual((status, json.loads(body)["id"]), (200, 1))
+
+    def test_one_callers_guesses_dont_lock_out_another(self):
+        stranger = {"X-Forwarded-For": "203.0.113.9"}
+        for _ in range(ATTEMPTS):
+            self.ask("/api/sign-in", {"number": ME[0], "password": "guess"}, headers=stranger)
+        self.assertEqual(self.ask("/api/sign-in", {"number": ME[0], "password": ME[1]}, headers=stranger)[0], 429)
+        # Making up an earlier address doesn't help: only the last one, which Funnel adds, counts.
+        self.assertEqual(self.ask("/api/sign-in", {"number": ME[0], "password": ME[1]},
+                                  headers={"X-Forwarded-For": "198.51.100.1, 203.0.113.9"})[0], 429)
+        self.assertEqual(self.ask("/api/sign-in", {"number": ME[0], "password": ME[1]}, headers={"X-Forwarded-For": "198.51.100.7"})[0], 200)
+
+    def test_only_so_many_connections_at_once(self):
+        import socket
+        held = [socket.create_connection(("127.0.0.1", self.server.server_address[1])) for _ in range(web.CONNECTIONS["public"])]
+        self.addCleanup(lambda: [s.close() for s in held])
+        time.sleep(0.2)
+        one_more = socket.create_connection(("127.0.0.1", self.server.server_address[1]))
+        one_more.settimeout(2)
+        self.assertEqual(one_more.recv(1), b"")       # closed straight away, not left waiting
+        one_more.close()
+        held.pop().close()
+        time.sleep(0.2)
+        self.assertEqual(self.ask("/api/templates")[0], 200)     # a slot freed up
 
 
 class TestWeb(unittest.TestCase):
@@ -135,7 +201,7 @@ class TestWeb(unittest.TestCase):
 
     def test_the_templates_there_are(self):
         templates = json.loads(self.ask("/api/templates", token="")[2])
-        self.assertEqual([t["name"] for t in templates], ["Text reminder"])
+        self.assertEqual([(t["id"], t["name"]) for t in templates], [("text-reminder", "Text reminder")])
         # every blank in the sentence is a parameter with options, and the text to the bot names them all
         template = templates[0]
         names = {p["name"]: p for p in template["parameters"]}

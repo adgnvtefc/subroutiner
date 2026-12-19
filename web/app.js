@@ -5,6 +5,10 @@
 "use strict";
 
 const KEY = "subroutiner:token";
+// On this Mac the engine served the page itself; anywhere else (GitHub Pages), ask the public
+// server through Tailscale Funnel.
+const LOCAL = ["localhost", "127.0.0.1"].includes(location.hostname);
+const ENGINE = LOCAL ? "" : "https://hanmos-mac-studio.tail6c4683.ts.net/subroutiner";
 const OK = 200, SIGNED_OUT = 401;
 const byId = (id) => document.getElementById(id);
 let signedIn = false;
@@ -18,7 +22,7 @@ function el(tag, text, className) {
 
 async function ask(path, body) {
   const headers = { Authorization: "Bearer " + (localStorage.getItem(KEY) || "") };
-  const response = await fetch(path, body ? { method: "POST", headers, body: JSON.stringify(body) } : { headers });
+  const response = await fetch(ENGINE + path, body ? { method: "POST", headers, body: JSON.stringify(body) } : { headers });
   return { status: response.status, data: await response.json().catch(() => ({})) };
 }
 
@@ -311,6 +315,30 @@ function templateDoc(template) {
 let templates;     // fetched once: the templates don't change while the page is open
 const getTemplates = () => (templates = templates || ask("/api/templates").then((answer) => answer.data));
 
+// The list: each template's name and an arrow to its own page (#templates/<id>).
+async function showList() {
+  const list = byId("templates");
+  if (list.dataset.drawn) return;
+  list.dataset.drawn = "yes";
+  (await getTemplates()).forEach((template) => {
+    const item = el("a", undefined, "entry");
+    item.href = "#templates/" + template.id;
+    item.append(el("span", template.name), el("span", "→", "arrow"));
+    item.querySelector(".arrow").setAttribute("aria-hidden", "true");
+    list.append(item);
+  });
+}
+
+// One template's page. Each is drawn once, so what you filled in stays while the page is open.
+const drawn = {};
+async function showOne(id) {
+  const template = (await getTemplates()).find((t) => t.id === id);
+  const box = byId("template");
+  if (!template) return box.replaceChildren(el("p", "There's no template here.", "small"));
+  drawn[id] = drawn[id] || templateDoc(template);
+  box.replaceChildren(drawn[id]);
+}
+
 async function drawOnce(id, draw) {
   const box = byId(id);
   if (box.dataset.drawn) return;
@@ -326,9 +354,11 @@ const createCard = (template) => {
 
 // ---- Which view, and signing in ------------------------------------------------------------------
 
-// Which view shows comes from the address (#mine, #create or #templates), so a reload keeps it.
+// Which view shows comes from the address (#mine, #create, #templates or #templates/<id>), so a
+// reload keeps it.
 const VIEWS = ["mine", "create", "templates"];
-const view = () => VIEWS.find((name) => location.hash === "#" + name) || "mine";
+const where = () => location.hash.slice(1).split("/");
+const view = () => (VIEWS.includes(where()[0]) ? where()[0] : "mine");
 
 function show() {
   const name = view();
@@ -336,12 +366,17 @@ function show() {
     byId("view-" + other).hidden = other !== name;
     byId("go-" + other).classList.toggle("on", other === name);
   });
-  // The sign-in form goes where it's needed: under My Subroutines or Create, while signed out.
-  const form = byId("sign-in");
-  form.hidden = signedIn || name === "templates";
-  if (!form.hidden) byId("view-" + name).querySelector(".slot").append(form);
+  // Signing in goes where it's needed: under My Subroutines or Create, while signed out.
+  const signing = byId("signing");
+  signing.hidden = signedIn || name === "templates";
+  if (!signing.hidden) byId("view-" + name).querySelector(".slot").append(signing);
   byId("mine").hidden = byId("create").hidden = byId("sign-out").hidden = !signedIn;
-  if (name === "templates") drawOnce("templates", templateDoc);
+  if (name === "templates") {
+    const id = where()[1];
+    byId("template-list").hidden = Boolean(id);
+    byId("template-one").hidden = !id;
+    if (id) showOne(id); else showList();
+  }
   if (name === "create" && signedIn) drawOnce("create", createCard);
 }
 

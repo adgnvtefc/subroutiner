@@ -19,7 +19,8 @@ import env
 
 ROUNDS = 600_000              # rounds of PBKDF2-HMAC-SHA256: what makes guessing a stolen hash slow
 SESSION = 30 * 24 * 3600      # seconds a sign-in lasts
-ATTEMPTS, WINDOW = 10, 60     # sign-in tries allowed in any minute, everyone together
+ATTEMPTS, WINDOW = 10, 60     # sign-in tries one caller may make in any minute
+CEILING = 60                  # sign-in tries everyone together may make in any minute: each costs a slow hash
 SHORTEST = 8                  # characters in the shortest password allowed
 DIGITS = 10                   # a phone number is told apart by its last ten digits
 
@@ -47,7 +48,7 @@ class Accounts:
         self.path, self.now, self.rounds = Path(path), now, rounds
         self.lock = threading.Lock()
         self.sessions = {}     # a token's hash -> (the person's name, when the sign-in ends)
-        self.tries = []        # when each recent sign-in try happened
+        self.tries = {}        # caller -> when each of their recent sign-in tries happened
 
     def everyone(self):
         """Every account. Read fresh each time, so one made while the engine runs works at once."""
@@ -67,15 +68,17 @@ class Accounts:
                    "hash": slow_hash(password, salt, self.rounds), "rounds": self.rounds}
         env.write(self.path, json.dumps([*others, account], indent=1) + "\n")
 
-    def sign_in(self, number, password):
+    def sign_in(self, number, password, caller="here"):
         """A new token for the account with this number and password, or None if they don't match.
-        A wrong number and a wrong password look the same from outside. Raises TooManyError past the limit."""
+        A wrong number and a wrong password look the same from outside. Raises TooManyError past
+        the limit: `caller` (who is asking: their address) may try ATTEMPTS times a minute, so a
+        stranger guessing can't lock anyone else out, and everyone together CEILING times."""
         with self.lock:
             now = self.now()
-            self.tries = [at for at in self.tries if now - at < WINDOW]
-            if len(self.tries) >= ATTEMPTS:
+            self.tries = {who: kept for who, at in self.tries.items() if (kept := [t for t in at if now - t < WINDOW])}
+            if len(self.tries.get(caller, [])) >= ATTEMPTS or sum(map(len, self.tries.values())) >= CEILING:
                 raise TooManyError
-            self.tries.append(now)
+            self.tries.setdefault(caller, []).append(now)
         account = next((a for a in self.everyone() if a["number"] == digits(number)), None)
         # A number nobody has is hashed all the same, so the answer takes as long either way.
         salt = bytes.fromhex(account["salt"]) if account else bytes(16)

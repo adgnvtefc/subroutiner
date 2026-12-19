@@ -4,7 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>subroutiner</title>
-<link rel="stylesheet" href="/style.css">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://hanmos-mac-studio.tail6c4683.ts.net; base-uri 'none'; form-action 'none'">
+<link rel="stylesheet" href="style.css">
 </head>
 <body>
 <div class="screen">
@@ -17,19 +18,22 @@
   </nav>
 
   <main class="scrolls">
-    <!-- While you're signed out, app.js moves this form into the view that needs it. -->
-    <form id="sign-in" hidden>
-      <h2>Sign in to see and create your subroutines</h2>
-      <label>Your phone number
-        <input id="number" type="tel" autocomplete="tel" required>
-      </label>
-      <label>Password
-        <input id="password" type="password" autocomplete="current-password" required>
-      </label>
-      <button type="submit">Sign in</button>
-      <p id="sign-in-error" class="error" hidden></p>
-      <p class="small">There is no sign-up. Accounts are made on the Mac this runs on, by its owner.</p>
-    </form>
+    <!-- While you're signed out, app.js moves this into the view that needs it. -->
+    <div id="signing" hidden>
+      <form id="sign-in">
+        <h2>Sign in to see and create your subroutines</h2>
+        <label>Your phone number
+          <input id="number" type="tel" autocomplete="tel" required>
+        </label>
+        <label>Password
+          <input id="password" type="password" autocomplete="current-password" required>
+        </label>
+        <button type="submit">Sign in</button>
+        <p id="sign-in-error" class="error" hidden></p>
+        <p class="small">There is no sign-up. Accounts are made on the Mac this runs on, by its owner.</p>
+      </form>
+      <a class="capabilities" href="#templates">No account? See capabilities here</a>
+    </div>
 
     <section id="view-mine">
       <div class="title">
@@ -49,11 +53,21 @@
     </section>
 
     <section id="view-templates" hidden>
-      <h1>Subroutine Templates</h1>
-      <div id="templates"></div>
+      <div id="template-list">
+        <h1>Subroutine Templates</h1>
+        <nav id="templates" class="listing" aria-label="templates"></nav>
+        <aside class="about">
+          <h2>What is a subroutine?</h2>
+          <p>Basically anything that performs at a certain time or upon a certain condition. Create &amp; manage yours here or on another supported interface. More incoming!!</p>
+        </aside>
+      </div>
+      <div id="template-one" hidden>
+        <a class="back" href="#templates">← Subroutine Templates</a>
+        <div id="template"></div>
+      </div>
     </section>
   </main>
 </div>
-<script src="/app.js"></script>
+<script src="app.js"></script>
 </body>
 </html>

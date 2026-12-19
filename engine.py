@@ -8,6 +8,9 @@ Usage: python3 engine.py ~/.subroutiner        (the folder its files are kept in
     GET  /           the page: sign in, see your own reminders, make one from a template (web.py, web/)
     GET  /health     "ok" or "issues: ...", for monitor-hub
 
+All of that is on PORT, which only this Mac can reach. The page and its /api/ are also on
+PAGE_PORT, the public server for Tailscale Funnel, which the page on PAGE_ORIGIN may call.
+
 A reminder is made in a conversation with the "reminders" agent, which orchestra runs in the
 person's own symphony: one session per reminder. The agent can only ask for four things (the
 tools below), and the engine checks every one: the agent never touches the book itself.
@@ -36,6 +39,7 @@ LATE = timedelta(minutes=60)    # a text this late isn't sent at all (the Mac wa
 RECENT = 600                    # seconds a failure stays in /health
 BEHIND = 150                    # seconds without a tick before /health says the clock fell behind
 KEPT = 5                        # how many sent texts a reminder remembers
+ORIGIN = "https://adgnvtefc.github.io"     # where the page is published: the one site that may call the public server
 
 
 class Engine:
@@ -258,8 +262,10 @@ def main(home):
     env.write(home / "running.json", json.dumps({"url": f"http://127.0.0.1:{port}", "token": run}))
     page = web.Page(web.folder(Path(__file__).resolve().parent / "web"), Accounts(home / "accounts.json"),
                     {"/api/me": engine.mine}, engine.report, {"/api/create": engine.create})
-    web.serve(port, {"/health": engine.health, "/api/templates": lambda: [reminder.TEMPLATE]},
-              {"/message": ((token, run), engine.message), "/tool": ((run,), engine.tool_call)}, page)
+    gets = {"/health": engine.health, "/api/templates": lambda: [reminder.TEMPLATE]}
+    web.serve(port, gets, {"/message": ((token, run), engine.message), "/tool": ((run,), engine.tool_call)}, page)
+    if os.environ.get("PAGE_PORT"):
+        web.serve(int(os.environ["PAGE_PORT"]), gets, page=page, origin=os.environ.get("PAGE_ORIGIN", ORIGIN))
     print(f"keeping {len(engine.book.data['reminders'])} reminders; http://127.0.0.1:{port}/; "
           f"{'linked to textbot' if token else 'NOT linked to textbot: nothing can be sent'}", file=sys.stderr, flush=True)
     while True:
