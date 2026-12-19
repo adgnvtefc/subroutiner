@@ -1,10 +1,13 @@
-// The page. It asks the engine for the signed-in person's reminders and lists them: what each
-// sends, when it next sends, and how the last one went. Everything is put on the page as text.
+// The page. "My Subroutines" asks the engine for the signed-in person's reminders and lists them:
+// what each sends, when it next sends, and how the last one went. "Create a Subroutine" makes one
+// from a template's fill-in-the-blank sentence. "Subroutine Templates" describes each kind you
+// can set up, and can create one too. Everything is put on the page as text.
 "use strict";
 
 const KEY = "subroutiner:token";
-const OK = 200;
+const OK = 200, SIGNED_OUT = 401;
 const byId = (id) => document.getElementById(id);
+let signedIn = false;
 
 function el(tag, text, className) {
   const node = document.createElement(tag);
@@ -18,6 +21,8 @@ async function ask(path, body) {
   const response = await fetch(path, body ? { method: "POST", headers, body: JSON.stringify(body) } : { headers });
   return { status: response.status, data: await response.json().catch(() => ({})) };
 }
+
+// ---- My Subroutines ---------------------------------------------------------------------------
 
 // "2026-12-16T07:00" -> "tomorrow, 7:00 AM", counted from the engine's own clock.
 function when(stamp, now) {
@@ -55,7 +60,13 @@ function showMine(data) {
   const waiting = data.reminders.filter((r) => r.state === "not set yet" && r.sends.length);
   const over = data.reminders.filter((r) => r.state === "finished" || r.state === "cancelled");
   box.append(el("h2", "Running now (" + running.length + ")"));
-  if (!running.length) box.append(el("p", "Nothing is running. Text the bot what to send you and when; examples are under “What you can set up”.", "small"));
+  if (!running.length) {
+    const none = el("p", "Nothing is running. ", "small");
+    const create = el("a", "Create one");
+    create.href = "#create";
+    none.append(create, document.createTextNode(", or text the bot what to send you and when."));
+    box.append(none);
+  }
   running.forEach((r) => box.append(row(r, data.now)));
   if (waiting.length) {
     box.append(el("h2", "Drafted, waiting for your yes (" + waiting.length + ")"));
@@ -67,41 +78,282 @@ function showMine(data) {
   }
 }
 
-async function showKinds() {
-  const box = byId("view-kinds");
-  const kinds = (await ask("/api/kinds")).data;
-  box.replaceChildren();
-  kinds.forEach((kind) => {
-    box.append(el("h2", kind.name), el("p", kind.what), el("p", "Text the bot something like:", "small"));
-    kind.examples.forEach((example) => box.append(el("code", example, "say")));
+// ---- The blanks --------------------------------------------------------------------------------
+// Each blank is its parameter's own picker. say() is the choice as written in a text to the bot
+// ("" when nothing is chosen yet), and value() is the same choice as the engine keeps it.
+
+function blankFor(parameter, choose) {
+  return { time: timePicker, days: daysPicker, text: textBlank }[parameter.picker](parameter, choose);
+}
+
+const pad = (n) => String(n).padStart(2, "0");
+
+// Hour, minute and AM/PM, starting at 7:00 AM.
+function timePicker(parameter, choose) {
+  const box = el("span", undefined, "time");
+  const select = (label, values, start) => {
+    const pick = el("select", undefined, "blank");
+    pick.setAttribute("aria-label", label);
+    values.forEach((value) => pick.append(new Option(value, value)));
+    pick.value = start;
+    pick.addEventListener("change", choose);
+    return pick;
+  };
+  const hour = select("hour", Array.from({ length: 12 }, (_, i) => String(i + 1)), "7");
+  const minute = select("minute", Array.from({ length: 60 }, (_, i) => pad(i)), "00");
+  const half = select("AM or PM", ["AM", "PM"], "AM");
+  // Reminders follow this Mac's clock, which is on US Eastern Time. Fixed words for now.
+  box.append(hour, el("span", ":", "colon"), minute, half, el("span", "US Eastern Time", "zone"));
+  box.say = () => hour.value + (minute.value === "00" ? "" : ":" + minute.value) + " " + half.value.toLowerCase();
+  box.value = () => ({ time: pad(Number(hour.value) % 12 + (half.value === "PM" ? 12 : 0)) + ":" + minute.value });
+  return box;
+}
+
+// Words you type, starting from the template's example. An <input> already has a .value (its
+// text), so the blank is a span around it.
+function textBlank(parameter, choose) {
+  const words = el("input", undefined, "blank words");
+  words.type = "text";
+  words.value = parameter.example;
+  words.maxLength = parameter.max;
+  words.setAttribute("aria-label", parameter.name);
+  words.addEventListener("input", choose);
+  const box = el("span");
+  box.append(words);
+  box.say = () => words.value.split(/\s+/).filter(Boolean).join(" ");
+  box.value = () => ({ text: box.say() });
+  return box;
+}
+
+// Every day of the week, any of them, or one date instead.
+const DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+
+function daysWords(on) {
+  if (on.length === 7) return "every day";
+  if (on.join() === DAYS.slice(0, 5).join()) return "every weekday";
+  const names = on.map((day) => day.slice(0, 3));
+  return names.length ? "every " + (names.length === 1 ? on[0] : names.slice(0, -1).join(", ") + " and " + names[names.length - 1]) : "";
+}
+
+function daysPicker(parameter, choose) {
+  const box = el("span", undefined, "days");
+  box.setAttribute("role", "group");
+  box.setAttribute("aria-label", "days");
+  const toggle = (button, on) => button.setAttribute("aria-pressed", String(on));
+
+  // One date or the days of the week: whichever isn't in use is greyed out.
+  let once = false;
+  const useOnce = (on) => {
+    once = on;
+    toggle(oneDate, on);
+    days.forEach((button) => button.classList.toggle("off", on));
+    date.classList.toggle("off", !on);
+    choose();
+  };
+
+  const days = DAYS.map((day, i) => {
+    const button = el("button", day.slice(0, 2).replace(/^./, (c) => c.toUpperCase()), "day");
+    button.type = "button";
+    button.setAttribute("aria-label", day);
+    toggle(button, i < 5);
+    button.addEventListener("click", () => {
+      if (once) {      // back from one date: the day tapped is on
+        toggle(button, true);
+        useOnce(false);
+      } else {
+        toggle(button, button.getAttribute("aria-pressed") !== "true");
+        choose();
+      }
+    });
+    return button;
   });
-  box.append(el("h2", "Other things you can text"));
-  [["what reminders do I have?", "Lists them, with their numbers."],
-    ["change #2 to 8 am / cancel #2", "Changes or cancels one. You are shown the change and asked to say yes."],
-    ["STOP", "Nothing more is sent to you until you text START."]].forEach(([words, what]) => {
-    box.append(el("code", words, "say"), el("p", what, "small"));
+  const oneDate = el("button", "one date", "day wide");
+  oneDate.type = "button";
+  oneDate.addEventListener("click", () => useOnce(!once));
+  const date = el("input", undefined, "date");
+  date.type = "date";
+  const tomorrow = new Date(Date.now() + 86400000);
+  date.value = date.min = [tomorrow.getFullYear(), pad(tomorrow.getMonth() + 1), pad(tomorrow.getDate())].join("-");
+  date.setAttribute("aria-label", "the date");
+  const pickDate = () => { if (!once) useOnce(true); };      // using the date box means one date
+  date.addEventListener("pointerdown", pickDate);
+  date.addEventListener("focus", pickDate);
+  date.addEventListener("change", choose);
+
+  const on = () => DAYS.filter((_, i) => days[i].getAttribute("aria-pressed") === "true");
+  box.append(...days, oneDate, date);
+  useOnce(false);
+  box.say = () => {
+    if (once) return date.value ? "on " + new Date(date.value + "T12:00").toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "";
+    return daysWords(on());
+  };
+  box.value = () => (once ? { date: date.value } : { days: on().map((day) => day.slice(0, 3)) });
+  return box;
+}
+
+// ---- A template's sentence, and making one from it ---------------------------------------------
+
+// The sentence with a picker in each blank. watch(fn) runs fn now and on every change.
+function filler(template) {
+  const parameters = Object.fromEntries(template.parameters.map((p) => [p.name, p]));
+  const sentence = el("p", undefined, "sentence");
+  const picks = {}, watchers = [];
+  const changed = () => watchers.forEach((fn) => fn());
+  template.sentence.forEach((part) => {
+    if (typeof part === "string") sentence.append(document.createTextNode(part));
+    else sentence.append(picks[part.blank] = blankFor(parameters[part.blank], changed));
   });
+  return {
+    sentence,
+    watch: (fn) => { watchers.push(fn); fn(); },
+    missing: () => Object.keys(picks).filter((name) => !picks[name].say()),
+    say: () => template.say.replace(/\{(\w+)\}/g, (_, name) => picks[name].say()),
+    entry: () => Object.assign({}, ...Object.values(picks).map((pick) => pick.value())),
+  };
+}
+
+// The sentence and a button that makes it into a subroutine of yours, set at once.
+function creator(template, label) {
+  const fill = filler(template);
+  const box = el("div", undefined, "creator");
+  const button = el("button", label, "make");
+  button.type = "button";
+  const result = el("p", undefined, "result");
+  result.hidden = true;
+  const tell = (words, bad, link) => {
+    result.replaceChildren(document.createTextNode(words + " "));
+    if (link) {
+      const a = el("a", link.text);
+      a.href = link.href;
+      result.append(a);
+    }
+    result.classList.toggle("bad", bad);
+    result.hidden = false;
+  };
+  fill.watch(() => {
+    const missing = fill.missing();
+    button.disabled = missing.length > 0;
+    button.title = missing.length ? "Fill in the " + missing.join(" and ") + " first" : "";
+  });
+  button.addEventListener("click", async () => {
+    if (!localStorage.getItem(KEY)) return tell("Sign in first.", true, { text: "Sign in", href: "#create" });
+    button.disabled = true;
+    const answer = await ask("/api/create", { entries: [fill.entry()] });
+    button.disabled = false;
+    if (answer.status === OK) {
+      tell("Set. " + answer.data.words, false, { text: "See it in My Subroutines", href: "#mine" });
+      refresh();
+    } else if (answer.status === SIGNED_OUT) {
+      localStorage.removeItem(KEY);
+      tell("Your sign-in ended. Sign in again first.", true, { text: "Sign in", href: "#create" });
+      refresh();
+    } else {
+      tell("Not set: " + (answer.data.error || "something went wrong. Try again."), true);
+    }
+  });
+  box.append(fill.sentence, button, result);
+  return { box, fill };
+}
+
+// ---- Subroutine Templates ----------------------------------------------------------------------
+// Each template drawn as a technical document: its sentence (which can create one), then where
+// you set one up, what starts it, what it takes, and what it does.
+
+function field(label, ...contents) {
+  const row = el("div", undefined, "field");
+  const body = el("div");
+  body.append(...contents);
+  row.append(el("h3", label), body);
+  return row;
+}
+
+function named(items) {
+  return items.map((item) => {
+    const p = el("p");
+    p.append(el("b", item.name || item.where), document.createTextNode(": " + (item.what || item.how)));
+    return p;
+  });
+}
+
+function templateDoc(template) {
+  const doc = el("article", undefined, "doc");
+  const { box, fill } = creator(template, "Create Now");
+  const say = el("code", undefined, "say");
+  fill.watch(() => {
+    const missing = fill.missing();
+    say.textContent = missing.length ? "(fill in the " + missing.join(" and ") + ")" : fill.say();
+  });
+
+  const table = el("div", undefined, "parameters");
+  template.parameters.forEach((p) => {
+    const row = el("div", undefined, "parameter");
+    row.append(el("code", p.name), el("p", p.what), el("p", p.values, "small"));
+    table.append(row);
+  });
+  if (template.limits) table.append(el("p", template.limits, "small"));
+
+  const manage = template.manage.map(([words, what]) => {
+    const p = el("p");
+    p.append(el("code", words, "inline"), document.createTextNode(" " + what));
+    return p;
+  });
+
+  doc.append(el("h2", template.name), el("p", template.what), box,
+    el("p", "Or text the bot something like:", "small"), say,
+    field("Set up from", ...named(template.set_up)),
+    field("Inputs", ...named(template.inputs)),
+    field("Parameters", table),
+    field("Outputs", ...named(template.outputs)),
+    field("Change or stop it, by text", ...manage));
+  return doc;
+}
+
+let templates;     // fetched once: the templates don't change while the page is open
+const getTemplates = () => (templates = templates || ask("/api/templates").then((answer) => answer.data));
+
+async function drawOnce(id, draw) {
+  const box = byId(id);
+  if (box.dataset.drawn) return;
+  box.dataset.drawn = "yes";
+  (await getTemplates()).forEach((template) => box.append(draw(template)));
+}
+
+const createCard = (template) => {
+  const card = el("article", undefined, "doc");
+  card.append(el("h2", template.name), el("p", template.what), creator(template, "Create").box);
+  return card;
+};
+
+// ---- Which view, and signing in ------------------------------------------------------------------
+
+// Which view shows comes from the address (#mine, #create or #templates), so a reload keeps it.
+const VIEWS = ["mine", "create", "templates"];
+const view = () => VIEWS.find((name) => location.hash === "#" + name) || "mine";
+
+function show() {
+  const name = view();
+  VIEWS.forEach((other) => {
+    byId("view-" + other).hidden = other !== name;
+    byId("go-" + other).classList.toggle("on", other === name);
+  });
+  // The sign-in form goes where it's needed: under My Subroutines or Create, while signed out.
+  const form = byId("sign-in");
+  form.hidden = signedIn || name === "templates";
+  if (!form.hidden) byId("view-" + name).querySelector(".slot").append(form);
+  byId("mine").hidden = byId("create").hidden = byId("sign-out").hidden = !signedIn;
+  if (name === "templates") drawOnce("templates", templateDoc);
+  if (name === "create" && signedIn) drawOnce("create", createCard);
 }
 
 async function refresh() {
-  const signedIn = Boolean(localStorage.getItem(KEY));
-  const mine = signedIn ? await ask("/api/me") : { status: 401 };
+  const mine = localStorage.getItem(KEY) ? await ask("/api/me") : { status: SIGNED_OUT };
   if (mine.status !== OK) localStorage.removeItem(KEY);
-  byId("sign-in").hidden = mine.status === OK;
-  byId("mine").hidden = byId("sign-out").hidden = mine.status !== OK;
-  if (mine.status === OK) showMine(mine.data);
+  signedIn = mine.status === OK;
+  show();
+  if (signedIn) showMine(mine.data);
 }
 
-function tab(name) {
-  ["mine", "kinds"].forEach((other) => {
-    byId("view-" + other).hidden = other !== name;
-    byId("tab-" + other).classList.toggle("on", other === name);
-  });
-  if (name === "kinds") showKinds();
-}
-
-byId("tab-mine").addEventListener("click", () => tab("mine"));
-byId("tab-kinds").addEventListener("click", () => tab("kinds"));
+window.addEventListener("hashchange", show);
 byId("sign-out").addEventListener("click", async () => {
   await ask("/api/sign-out", {});
   localStorage.removeItem(KEY);
@@ -118,5 +370,6 @@ byId("sign-in").addEventListener("submit", async (event) => {
     refresh();
   }
 });
+show();
 refresh();
 setInterval(refresh, 15000);

@@ -1,18 +1,19 @@
 """The engine's one small web server, on 127.0.0.1 only: nothing off this Mac can reach it.
 
-    GET  /               the page: sign in, your reminders, and what you can set up (the files in web/)
+    GET  /               the page: sign in, your subroutines, and the templates (the files in web/)
     GET  /health         "ok" or "issues: ...", for monitor-hub
-    GET  /api/kinds      the kinds of thing you can set up, in plain words
+    GET  /api/templates  the subroutine templates, each described like a technical document
     GET  /api/me         the signed-in person's own reminders (needs their sign-in token)
     POST /api/sign-in    {"number", "password"} -> {"token"}
     POST /api/sign-out   ends that sign-in
+    POST /api/create     a reminder made from a template on the page (needs their sign-in token)
     POST /message        a text someone sent (needs the token the engine shares with textbot, or this run's own)
     POST /tool           the agent using a tool, passed on from orchestra (needs this run's own token)
 """
 import hmac
 import json
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable, Optional
@@ -41,6 +42,7 @@ class Page:
     accounts: object                 # who can sign in (accounts.Accounts)
     mine: dict                       # {path: function(account) -> dict}: what a signed-in person can ask for
     report: Optional[Callable] = None    # report(name, data), to tell catseye about sign-ins
+    acts: dict = field(default_factory=dict)    # {path: function(account, data) -> (status, dict)}: what they can do
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -92,6 +94,14 @@ class Handler(BaseHTTPRequestHandler):
         if page and self.path == "/api/sign-out":
             page.accounts.sign_out(self.bearer())
             return self.answer(OK, {})
+        if page and self.path in page.acts:
+            account = page.accounts.who(self.bearer())
+            if not account:
+                return self.answer(UNAUTHORIZED, {"error": "sign in first"})
+            data = self.body()
+            if data is None:
+                return self.answer(BAD_REQUEST, {"error": "send a JSON object"})
+            return self.answer(*page.acts[self.path](account, data))
         if self.path not in site.posts:
             return self.answer(NOT_FOUND, {"error": "not found"})
         tokens, respond = site.posts[self.path]

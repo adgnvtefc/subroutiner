@@ -5,12 +5,14 @@ Usage: python3 engine.py ~/.subroutiner        (the folder its files are kept in
     every minute     sends every reminder entry that is due (tick)
     POST /message    a text someone sent, handed over by textbot or say.py (incoming.py decides where it goes)
     POST /tool       the agent using one of its tools, passed on from orchestra by tools.py
-    GET  /           the page: sign in and see your own reminders (web.py, web/)
+    GET  /           the page: sign in, see your own reminders, make one from a template (web.py, web/)
     GET  /health     "ok" or "issues: ...", for monitor-hub
 
 A reminder is made in a conversation with the "reminders" agent, which orchestra runs in the
 person's own symphony: one session per reminder. The agent can only ask for four things (the
 tools below), and the engine checks every one: the agent never touches the book itself.
+A reminder can also be made on the page, from a template (create). It has no session until its
+owner first texts about it; that conversation becomes its session.
 """
 import json
 import os
@@ -43,6 +45,7 @@ class Engine:
         self.book, self.send, self.orchestra, self.now = book, send, asks, now
         self.report = lambda name, data: None   # tells catseye that something happened; main() sets the real one
         self.acts = {}        # session -> the tools the agent used in the turn that is running
+        self.adopting = {}    # person -> a reminder made on the page, whose first session is starting
         self.troubles = {}    # what failed lately -> when, for /health
         self.beat = time.time()
         with book.lock:       # a text that was on its way out when the engine last stopped may have gone: never resend it
@@ -60,6 +63,9 @@ class Engine:
         model chooses neither."""
         with self.book.lock:
             mine = self.book.by_session(session)
+            if mine is None and person in self.adopting:     # a reminder made on the page: this is its session now
+                mine = self.adopting.pop(person)
+                mine["session"] = session
             try:
                 result = self.use(name, arguments, mine, session, person)
             except ValueError as wrong:
@@ -82,7 +88,7 @@ class Engine:
                 raise ValueError("the person hasn't seen this draft yet: end your turn, and they will be shown it")
             # "last" starts at now: an entry never sends for a time before the person said yes to it
             mine["entries"], mine["draft"], mine["cancelled"] = [dict(e, last=stamp) for e in mine["draft"]], None, False
-            self.report("subroutine_made", {"entries": len(mine["entries"])})
+            self.report("subroutine_made", {"entries": len(mine["entries"]), "from": "text"})
             return "Set."
         if name == "cancel_reminder":
             if not mine:
@@ -112,7 +118,10 @@ class Engine:
 
     def note(self, mine, text):
         """Write a line into the reminder's session in orchestra. If orchestra can't be reached
-        the line is lost, and nothing else is held up by it."""
+        the line is lost, and nothing else is held up by it. A reminder made on the page has no
+        session yet, so there is nowhere to write."""
+        if not mine["session"]:
+            return
         try:
             self.orchestra.note(mine["owner"], mine["session"], text)
         except Exception as e:
@@ -211,6 +220,22 @@ class Engine:
         arguments = data.get("arguments") if isinstance(data.get("arguments"), dict) else {}
         return 200, {"result": self.tool(data["session"], data["person"], data["tool"], arguments)}
 
+    def create(self, account, data):
+        """POST /api/create (signed in): {"entries": [...]} -> a reminder, set at once: pressing
+        Create on the page is the person's yes. Checked like the agent's (reminder.check)."""
+        with self.book.lock:
+            try:
+                entries = reminder.check(data.get("entries"), self.now())
+            except ValueError as wrong:
+                return 400, {"error": str(wrong)}
+            stamp = self.now().isoformat(timespec="minutes")
+            mine = self.book.add(account["name"], None, stamp)
+            # "last" starts at now, as with a yes by text: nothing sends for a time before it was made
+            mine["entries"] = [dict(entry, last=stamp) for entry in entries]
+            self.book.save()
+        self.report("subroutine_made", {"entries": len(entries), "from": "page"})
+        return 200, {"id": mine["id"], "words": self.words(mine)}
+
     def mine(self, account):
         """GET /api/me: the signed-in person's own reminders, newest first, in words."""
         with self.book.lock:
@@ -232,8 +257,8 @@ def main(home):
     run = secrets.token_urlsafe(32)     # this run's own token: the agent's tools and say.py read it from running.json
     env.write(home / "running.json", json.dumps({"url": f"http://127.0.0.1:{port}", "token": run}))
     page = web.Page(web.folder(Path(__file__).resolve().parent / "web"), Accounts(home / "accounts.json"),
-                    {"/api/me": engine.mine}, engine.report)
-    web.serve(port, {"/health": engine.health, "/api/kinds": lambda: [reminder.ABOUT]},
+                    {"/api/me": engine.mine}, engine.report, {"/api/create": engine.create})
+    web.serve(port, {"/health": engine.health, "/api/templates": lambda: [reminder.TEMPLATE]},
               {"/message": ((token, run), engine.message), "/tool": ((run,), engine.tool_call)}, page)
     print(f"keeping {len(engine.book.data['reminders'])} reminders; http://127.0.0.1:{port}/; "
           f"{'linked to textbot' if token else 'NOT linked to textbot: nothing can be sent'}", file=sys.stderr, flush=True)

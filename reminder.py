@@ -13,13 +13,6 @@ from datetime import date, datetime, time, timedelta
 DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 MAX_ENTRIES = 10
 MAX_TEXT = 300     # the longest text textbot sends
-# What the page shows under "What you can set up".
-ABOUT = {"name": "A reminder",
-         "what": "Texts you words you choose, at times you choose. One reminder can hold several: "
-                 "different words at different times on different days.",
-         "examples": ["remind me at 10 pm tomorrow to buy groceries",
-                      "every weekday at 7 am text me: stretch. on sundays at 6 pm text me: call home"]}
-
 
 def check(entries, now):
     """The entries as the engine keeps them. ValueError, in words the agent can act on, if
@@ -93,3 +86,37 @@ def describe(entry):
         names = [name.capitalize() for name in entry["days"]]
         when = "every " + (names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1])
     return f'"{entry["text"]}" {when} at {clock(time.fromisoformat(entry["time"]))}'
+
+
+# The template, described like a technical document: what sets one up, what starts it, what it
+# takes, what it does. The page draws it; "sentence" is the fill-in-the-blank line, and each
+# blank is one of the parameters, filled with that parameter's "picker": "time" (hour, minute and
+# AM/PM), "days" (a button per day, or one date) or "text" (a box to type in, starting from
+# "example"). "say" is how the choices are written in a text to the bot, as in
+# "every weekday at 7 am text me: stretch".
+TEMPLATE = {
+    "name": "Text reminder",
+    "what": "Texts you words you choose, at times you choose. One reminder can hold several "
+            "at once: different words at different times on different days.",
+    "sentence": ["At ", {"blank": "time"}, " on ", {"blank": "days"}, ", send ", {"blank": "message"},
+                 " to my phone."],
+    "say": "{days} at {time} text me: {message}",
+    "set_up": [{"where": "A text to the bot",
+                "how": "Say what to send and when, in your own words. The bot shows you the reminder "
+                       "and sets it only after you say yes."},
+               {"where": "This page", "how": "Fill in the sentence and press Create. It's set at once."}],
+    "inputs": [{"name": "The clock", "what": "Starts it at each time you set, in this Mac's time zone."}],
+    "parameters": [
+        {"name": "time", "what": "When it sends, to the minute.", "values": "Any time of day.", "picker": "time"},
+        {"name": "days", "what": "Which days it repeats on, or one date for a single text.",
+         "values": "Any days of the week, or one date.", "picker": "days"},
+        {"name": "message", "what": "The words it sends, as you wrote them.",
+         "values": f"1 to {MAX_TEXT} characters.", "picker": "text", "example": "stretch", "max": MAX_TEXT},
+    ],
+    "limits": f"Up to {MAX_ENTRIES} time, days and message sets in one reminder.",
+    "outputs": [{"name": "A text to your phone", "what": "Sent through textbot to the number you sign in with. "
+                                                       "If it's over an hour late (the Mac was off), it's skipped."}],
+    "manage": [["what reminders do I have?", "Lists them, with their numbers."],
+               ["change #2 to 8 am / cancel #2", "Changes or cancels one. You see the change and say yes."],
+               ["STOP", "Nothing more is sent to you until you text START."]],
+}

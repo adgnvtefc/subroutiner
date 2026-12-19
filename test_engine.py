@@ -154,6 +154,58 @@ class TestEveryMinute(unittest.TestCase):
         self.assertEqual(Engine(Book(), send=lambda *a: "sent").health(), "ok")
 
 
+class TestMadeOnThePage(unittest.TestCase):
+    def setUp(self):
+        self.world = World()
+        self.orchestra = self.world.orchestra
+
+    def make(self, entries, person="ana"):
+        return self.world.engine.create({"name": person}, {"entries": entries})
+
+    def test_it_is_set_at_once_and_sends_with_no_session(self):
+        status, made = self.make([daily("stretch", "09:03", ["mon"])])
+        self.assertEqual((status, made), (200, {"id": 1, "words": '#1: "stretch" every Mon at 9:03 AM'}))
+        mine = self.world.engine.book.of("ana")[0]
+        self.assertEqual((mine["session"], self.world.engine.state(mine)), (None, "set"))
+        self.world.minutes(5)
+        self.assertEqual(self.world.sent, [("ana", "stretch", 1)])
+        self.assertEqual(self.orchestra.notes, [])                      # no session to write to, and no failure for it
+        self.assertEqual(self.world.engine.health(), "ok")
+
+    def test_it_never_sends_for_a_time_before_it_was_made(self):
+        self.make([daily("too late", "08:00")])
+        self.world.minutes(5)
+        self.assertEqual(self.world.sent, [])
+
+    def test_bad_entries_are_refused_and_nothing_is_kept(self):
+        for entries in ([], [daily(text="")], [daily(days=[])], [once(date="2026-12-13")], None):
+            status, answer = self.make(entries)
+            self.assertEqual(status, 400, entries)
+            self.assertIn("error", answer)
+        self.assertEqual(self.world.engine.book.of("ana"), [])
+
+    def test_a_text_about_it_later_becomes_its_session(self):
+        self.make([daily("stretch", "07:00")])
+        self.orchestra.sorts = ["change 1"]
+        self.orchestra.script = [[("set_reminder", {"entries": [daily("stretch", "08:00")]})], [("confirm_reminder", {})]]
+        proposed = incoming.handle(self.world.engine, "ana", "make the stretch one 8 am", [])
+        self.assertIn("made on a web page. It is now set as #1:", self.orchestra.turns[0][2])     # the agent is told which reminder
+        self.assertEqual(proposed["note"], {"category": "proposed", "reminder": 1, "session": "session-1"})
+        incoming.handle(self.world.engine, "ana", "yes", [proposed["note"]])
+        reminders = self.world.engine.book.of("ana")
+        self.assertEqual(len(reminders), 1)                               # changed, not a second one
+        self.assertEqual((reminders[0]["session"], reminders[0]["entries"][0]["time"]), ("session-1", "08:00"))
+        self.assertEqual(self.world.engine.adopting, {})
+
+    def test_its_session_is_kept_even_if_the_agent_only_asks(self):
+        self.make([daily("stretch", "07:00")])
+        self.orchestra.sorts = ["change 1"]
+        self.orchestra.script = ["To what time?"]
+        asked = incoming.handle(self.world.engine, "ana", "move the stretch one", [])
+        self.assertEqual((asked["note"]["reminder"], self.world.engine.book.of("ana")[0]["session"]), (1, "session-1"))
+        self.assertEqual(self.world.engine.adopting, {})
+
+
 class TestIncoming(unittest.TestCase):
     def setUp(self):
         self.world = World()

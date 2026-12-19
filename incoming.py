@@ -66,6 +66,8 @@ def handle(engine, person, text, recent):
         return converse(engine, person, text, None) or PASS
     if answer.startswith("change"):
         chosen = next((r for r in mine if r["id"] == int(ANSWER.fullmatch(answer).group(2))), None)
+        if chosen and chosen["session"] is None:     # made on the page: its first conversation starts now
+            return converse(engine, person, text, None, adopt=chosen) or PASS
         if chosen and chosen["session"] != waiting:
             return converse(engine, person, text, chosen["session"]) or PASS
     return PASS
@@ -91,15 +93,27 @@ def listing(engine, mine):
     return "\n".join(["Your reminders:", *(engine.words(r) for r in mine), "To change or cancel one, text me what to change."])
 
 
-def converse(engine, person, text, session):
+def converse(engine, person, text, session, adopt=None):
     """Give the text to the agent, in the reminder's session (None: a new one), then answer from
     what the agent did. Returns None when the agent says the text isn't about its reminder.
-    The agent sees the time with every message, since "tomorrow" needs it."""
-    message = f"[It is {engine.now():%A %Y-%m-%d %H:%M}] {text}"
+    The agent sees the time with every message, since "tomorrow" needs it.
+    `adopt`: a reminder made on the page, with no session yet. The new session becomes its own,
+    and its first message says which reminder it is."""
+    about = f" [This conversation is about a reminder they made on a web page. It is now set as {engine.words(adopt)}]" if adopt else ""
+    message = f"[It is {engine.now():%A %Y-%m-%d %H:%M}]{about} {text}"
+    if adopt:
+        engine.adopting[person] = adopt
     try:
         result = engine.orchestra.turn(person, session, message) if session else engine.orchestra.start(person, message)
     except Exception as e:
+        engine.adopting.pop(person, None)
         return engine.failed("a turn with the agent", e) or PASS
+    if adopt:
+        with engine.book.lock:     # the agent may have used no tool: the session is still this reminder's
+            engine.adopting.pop(person, None)
+            if adopt["session"] is None:
+                adopt["session"] = result["session"]
+                engine.book.save()
     session, did = result["session"], engine.did(result["session"])
     mine = engine.book.by_session(session)
     note = {"category": "asked", "reminder": mine["id"] if mine else None, "session": session}

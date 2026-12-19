@@ -90,8 +90,9 @@ Tests: `hotel test` (lint, and the unit tests with a fake clock, a scripted agen
 | | |
 |---|---|
 | `GET /health` | `ok`, or `issues: ...` (a send that may not have gone out, orchestra not answering, the clock behind, no link to textbot). monitor-hub lists it. |
-| `GET /` | The page. Sign in with your phone number and password to see your own reminders. |
-| `GET /api/kinds`, `GET /api/me` | What the page shows. `/api/me` needs a sign-in. |
+| `GET /` | The page. A column on the left (a bar across the top on a phone): **My Subroutines** (sign in with your phone number and password to see your own reminders), under it **Create a Subroutine** (fill in a template's sentence and press Create: it's set at once), and, at its end, **Subroutine Templates** (each template as a technical document: its fill-in-the-blank sentence with a Create Now button, where you set one up, inputs, parameters and outputs). |
+| `GET /api/templates`, `GET /api/me` | What the page shows. The templates are written in `reminder.py` (`TEMPLATE`). `/api/me` needs a sign-in. |
+| `POST /api/create` | `{"entries": [...]}`: a reminder made on the page, checked like the agent's and set at once. Needs a sign-in. It has no session in orchestra until its owner first texts about it ("change #N"); that conversation becomes its session, and the agent is told which reminder it is. |
 | `POST /message` | A text someone sent: `{"from", "text", "recent"}` -> `{"reply", "note"}`. Needs textbot's token, or this run's own. |
 | `POST /tool` | The agent using a tool. Needs this run's own token. |
 
@@ -136,5 +137,5 @@ Sent as site `subroutiner`: `subroutine_made {entries}`, `subroutine_cancelled {
   never sent to anyone; the text is answered by the chatbot instead.
 - **`tools.py` runs inside orchestra's process**, not the engine's, and reads `running.json` to reach the engine.
 - **Passwords use PBKDF2**, not scrypt: the Mac's Python has no scrypt. Sign-ins are kept in memory, so a restart signs everyone out.
-- **The page's keyboard glide** (phone_app_dev_considerations) isn't built: the only text fields are on the sign-in form.
+- **The page's keyboard glide** (phone_app_dev_considerations) isn't built. The text fields are on the sign-in form and the message box in a template's sentence.
 - **monitor-hub's unmerged tile for the old engine** read `/api/status`, which is gone.

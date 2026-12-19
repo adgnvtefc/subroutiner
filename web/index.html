@@ -8,38 +8,50 @@
 </head>
 <body>
 <div class="screen">
-  <header>
-    <div class="top">
-      <div>
-        <h1>subroutiner</h1>
-        <p class="tagline">Texts sent to your phone on a schedule you set.</p>
-      </div>
-      <button id="sign-out" class="quiet" hidden>Sign out</button>
-    </div>
-    <nav>
-      <button id="tab-mine" class="tab on">Running</button>
-      <button id="tab-kinds" class="tab">What you can set up</button>
-    </nav>
-  </header>
+  <!-- The column on the left (a bar across the top on a phone): your subroutines first, the templates at its end. -->
+  <nav class="side">
+    <p class="brand">subroutiner</p>
+    <a id="go-mine" class="item" href="#mine">My Subroutines</a>
+    <a id="go-create" class="item sub" href="#create"><span class="long">Create a Subroutine</span><span class="short">Create</span></a>
+    <a id="go-templates" class="item end" href="#templates"><span class="long">Subroutine Templates</span><span class="short">Templates</span></a>
+  </nav>
 
   <main class="scrolls">
+    <!-- While you're signed out, app.js moves this form into the view that needs it. -->
+    <form id="sign-in" hidden>
+      <h2>Sign in to see and create your subroutines</h2>
+      <label>Your phone number
+        <input id="number" type="tel" autocomplete="tel" required>
+      </label>
+      <label>Password
+        <input id="password" type="password" autocomplete="current-password" required>
+      </label>
+      <button type="submit">Sign in</button>
+      <p id="sign-in-error" class="error" hidden></p>
+      <p class="small">There is no sign-up. Accounts are made on the Mac this runs on, by its owner.</p>
+    </form>
+
     <section id="view-mine">
-      <form id="sign-in" hidden>
-        <h2>Sign in to see your reminders</h2>
-        <label>Your phone number
-          <input id="number" type="tel" autocomplete="tel" required>
-        </label>
-        <label>Password
-          <input id="password" type="password" autocomplete="current-password" required>
-        </label>
-        <button type="submit">Sign in</button>
-        <p id="sign-in-error" class="error" hidden></p>
-        <p class="small">There is no sign-up. Accounts are made on the Mac this runs on, by its owner.</p>
-      </form>
+      <div class="title">
+        <h1>My Subroutines</h1>
+        <button id="sign-out" class="quiet" hidden>Sign out</button>
+      </div>
+      <div class="slot"></div>
       <div id="mine" hidden></div>
     </section>
 
-    <section id="view-kinds" hidden></section>
+    <section id="view-create" hidden>
+      <h1>Create a Subroutine</h1>
+      <div class="slot"></div>
+      <div id="create" hidden>
+        <p class="small">Fill in the blanks, then press Create. It's set at once.</p>
+      </div>
+    </section>
+
+    <section id="view-templates" hidden>
+      <h1>Subroutine Templates</h1>
+      <div id="templates"></div>
+    </section>
   </main>
 </div>
 <script src="/app.js"></script>

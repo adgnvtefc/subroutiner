@@ -6,7 +6,8 @@
         "id": 3,
         "owner": "ana",            who it texts: whoever sent the message that made it, never the model's choice
         "session": "2026-12-...",  its session in the owner's symphony in orchestra: where it was made, and
-                                   where every later change to it is talked through
+                                   where every later change to it is talked through. null for one made
+                                   on the page, until its owner first texts about it
         "entries": [...],          what it sends and when (reminder.py). Empty until the owner says yes
         "draft": [...] or null,    new entries the agent wrote that the owner hasn't said yes to yet
         "shown": true,             whether the owner has been shown that draft: yes can't come before it

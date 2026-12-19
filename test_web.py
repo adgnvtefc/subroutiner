@@ -26,9 +26,10 @@ class TestWeb(unittest.TestCase):
         self.accounts.add("me", *ME)
         self.accounts.add("friend", *FRIEND)
         engine = self.world.engine
-        self.server = web.serve(0, {"/health": engine.health, "/api/kinds": lambda: [reminder.ABOUT]},
+        self.server = web.serve(0, {"/health": engine.health, "/api/templates": lambda: [reminder.TEMPLATE]},
                                 {"/message": ((TOKEN, RUN), engine.message), "/tool": ((RUN,), engine.tool_call)},
-                                web.Page(web.folder(HERE / "web"), self.accounts, {"/api/me": engine.mine}, engine.report))
+                                web.Page(web.folder(HERE / "web"), self.accounts, {"/api/me": engine.mine}, engine.report,
+                                         {"/api/create": engine.create}))
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
@@ -116,14 +117,37 @@ class TestWeb(unittest.TestCase):
         self.assertEqual(self.ask("/api/sign-out", {}, token=signed["token"])[0], 200)
         self.assertEqual(self.ask("/api/me", token=signed["token"])[0], 401)
 
+    def test_making_a_reminder_on_the_page_needs_a_sign_in_and_is_yours(self):
+        entries = {"entries": [daily("stretch", "07:00", ["mon", "wed"])]}
+        self.assertEqual(self.ask("/api/create", entries, token="")[0], 401)
+        signed = self.sign_in(*ME)[1]["token"]
+        self.assertEqual(self.ask("/api/create", raw=b"[1]", token=signed)[0], 400)
+        status, _, body = self.ask("/api/create", entries, token=signed)
+        self.assertEqual((status, json.loads(body)), (200, {"id": 1, "words": '#1: "stretch" every Mon and Wed at 7:00 AM'}))
+        self.assertEqual(json.loads(self.ask("/api/me", token=signed)[2])["reminders"][0]["state"], "set")
+        self.assertEqual(self.world.engine.book.of("friend"), [])
+        self.assertEqual(self.reports[-1], ("subroutine_made", {"entries": 1, "from": "page"}))
+
     def test_too_many_sign_in_tries_are_refused(self):
         for _ in range(ATTEMPTS):
             self.sign_in(ME[0], "wrong")
         self.assertEqual(self.sign_in(*ME)[0], 429)
 
-    def test_the_kinds_there_are(self):
-        kinds = json.loads(self.ask("/api/kinds", token="")[2])
-        self.assertEqual([(kind["name"], len(kind["examples"])) for kind in kinds], [("A reminder", 2)])
+    def test_the_templates_there_are(self):
+        templates = json.loads(self.ask("/api/templates", token="")[2])
+        self.assertEqual([t["name"] for t in templates], ["Text reminder"])
+        # every blank in the sentence is a parameter with options, and the text to the bot names them all
+        template = templates[0]
+        names = {p["name"]: p for p in template["parameters"]}
+        blanks = [part["blank"] for part in template["sentence"] if isinstance(part, dict)]
+        self.assertEqual(blanks, ["time", "days", "message"])
+        self.assertTrue(all(names[b].get("options") or names[b].get("picker") for b in blanks))
+        self.assertEqual(names["days"]["picker"], "days")     # every day of the week, or one date
+        self.assertEqual((names["message"]["picker"], names["message"]["max"]), ("text", reminder.MAX_TEXT))
+        self.assertEqual(names["time"]["picker"], "time")     # hour, minute and AM/PM
+        self.assertEqual(template["say"].format(time="6 am", days="every weekday",
+                                                message=names["message"]["example"]),
+                         "every weekday at 6 am text me: stretch")
 
     def test_absurdly_nested_json_is_just_a_bad_request(self):
         self.assertEqual(self.ask("/message", raw=b"[" * 8000)[0], 400)

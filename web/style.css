@@ -1,4 +1,4 @@
-/* The page fits the phone's screen: the header stays put and only the list under it scrolls. */
+/* The page fits the phone's screen: the column (or bar) stays put and only the content scrolls. */
 :root {
   --ink: #1c1c1c; --soft: #666; --paper: #fafaf8; --card: #fff; --line: #e2e2dc;
   --accent: #2c5fd0; --good: #1f6b3d; --good-bg: #dcefe2; --warn: #9a4310; --warn-bg: #f6dfd3; --idle-bg: #ececE6;
@@ -14,18 +14,30 @@ body { touch-action: manipulation; font: 16px/1.5 -apple-system, system-ui, sans
 .screen > :not(.scrolls) { flex: none; }
 .scrolls { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 
-header { padding: calc(14px + env(safe-area-inset-top)) max(18px, env(safe-area-inset-right)) 0 max(18px, env(safe-area-inset-left)); border-bottom: 1px solid var(--line); background: var(--card); }
-.top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; max-width: 720px; margin: 0 auto; }
-h1 { font-size: 20px; margin: 0; }
-.tagline { margin: 0; color: var(--soft); font-size: 14px; }
-nav { display: flex; gap: 4px; max-width: 720px; margin: 10px auto 0; }
-.tab { font: inherit; font-size: 15px; background: none; border: 0; border-bottom: 3px solid transparent; color: var(--soft); padding: 8px 10px; cursor: pointer; }
-.tab.on { color: var(--ink); border-bottom-color: var(--accent); font-weight: 600; }
+/* The column on the left: your subroutines at its top, the templates at its end. */
+.screen { flex-direction: row; }
+.side { width: 220px; display: flex; flex-direction: column; gap: 2px; background: var(--card); border-right: 1px solid var(--line);
+        padding: calc(18px + env(safe-area-inset-top)) 12px calc(18px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); }
+.brand { font-weight: 700; font-size: 17px; margin: 0 10px 14px; }
+.item { display: block; padding: 9px 10px; border-radius: 8px; color: var(--soft); text-decoration: none; font-size: 15px; }
+.item:hover { background: var(--idle-bg); }
+.item.on { color: var(--ink); background: var(--idle-bg); font-weight: 600; }
+.item.end { margin-top: auto; }
+
+/* On a phone the column is a bar across the top, the templates at its right end. */
+@media (max-width: 720px) {
+  .screen { flex-direction: column; }
+  .side { width: auto; flex-direction: row; align-items: center; border-right: 0; border-bottom: 1px solid var(--line);
+          padding: calc(8px + env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 8px max(10px, env(safe-area-inset-left)); }
+  .brand { display: none; }
+  .item.end { margin-top: 0; margin-left: auto; }
+}
 
 main { padding: 16px max(18px, env(safe-area-inset-right)) calc(28px + env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left)); }
-section { max-width: 720px; margin: 0 auto; }
+section { max-width: 760px; margin: 0 auto; }
+h1 { font-size: 22px; margin: 4px 0 12px; }
+.title { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
 h2 { font-size: 17px; margin: 22px 0 8px; }
-h2:first-child { margin-top: 4px; }
 p { margin: 6px 0; }
 .small { color: var(--soft); font-size: 14px; }
 .error { color: var(--warn); font-weight: 600; }
@@ -48,3 +60,53 @@ button[type=submit] { font: inherit; font-weight: 600; width: 100%; padding: 11p
 .notice { border-left: 4px solid var(--accent); background: var(--card); padding: 10px 14px; margin: 10px 0; }
 .say { display: block; margin: 6px 0 0; padding: 8px 10px; border-radius: 8px; background: var(--idle-bg); font: 14px ui-monospace, Menlo, monospace; overflow-wrap: anywhere; }
 @media (max-width: 480px) { .row { flex-wrap: wrap; } .row .when { text-align: left; white-space: normal; width: 100%; padding-left: calc(2.2em + 14px); } .row .when b { display: inline; } }
+
+/* A template, laid out like a technical document. */
+.doc { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 4px 18px 10px; margin-bottom: 18px; }
+.doc h2 { font-size: 19px; margin: 14px 0 4px; }
+.sentence { font-size: 19px; line-height: 2.3; margin: 16px 0 6px; padding: 10px 14px; border-radius: 10px; background: var(--paper); }
+.blank { font: inherit; font-size: 17px; font-weight: 600; color: var(--accent); background: var(--card); border: 0;
+         border-bottom: 2px solid var(--accent); border-radius: 4px 4px 0 0; padding: 2px 4px; margin: 0 2px; max-width: 100%; cursor: pointer; }
+.field { display: grid; grid-template-columns: 9.5em 1fr; gap: 14px; padding: 12px 0; border-top: 1px solid var(--line); }
+.field:first-of-type { margin-top: 16px; }
+.field h3 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--soft); margin: 2px 0 0; }
+.field p { margin: 0 0 6px; }
+.parameter { display: grid; grid-template-columns: 6em 1fr; column-gap: 10px; margin-bottom: 8px; }
+.parameter code { grid-row: span 2; font: 14px ui-monospace, Menlo, monospace; color: var(--accent); padding-top: 2px; }
+.parameter p { margin: 0; }
+.inline { font: 14px ui-monospace, Menlo, monospace; background: var(--idle-bg); padding: 1px 6px; border-radius: 5px; }
+@media (max-width: 520px) { .field { grid-template-columns: 1fr; gap: 6px; } .doc { padding: 2px 14px 8px; } }
+
+/* The days blank: a button per day of the week (pressed = on), or one date instead. */
+.days { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; vertical-align: middle; margin: 0 2px; line-height: 1.2; }
+.day { font: inherit; font-size: 15px; font-weight: 600; min-width: 38px; height: 36px; padding: 0 6px; border-radius: 8px; cursor: pointer;
+       border: 1px solid var(--line); background: var(--card); color: var(--soft); }
+.day[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: #fff; }
+.day.off { opacity: 0.35; }
+.day.wide { margin-left: 6px; }
+.date { font: inherit; font-size: 16px; height: 36px; padding: 0 8px; border: 1px solid var(--accent); border-radius: 8px; background: var(--card); color: var(--ink); }
+.date { width: 10.5em; }
+.date.off { opacity: 0.35; border-color: var(--line); }
+.words { display: inline-block; width: 11em; margin-top: 0; cursor: text; }
+.words:focus { outline: none; background: var(--idle-bg); }
+.time { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px; vertical-align: middle; white-space: nowrap; }
+.time .blank { margin: 0; }
+.colon { font-weight: 600; color: var(--accent); }
+.zone { font-size: 14px; color: var(--soft); margin-left: 6px; }
+
+/* "Create a Subroutine" sits under "My Subroutines" in the column. On a phone the labels are short. */
+.item.sub { padding-left: 24px; font-size: 14px; }
+.short { display: none; }
+@media (max-width: 720px) {
+  .long { display: none; }
+  .short { display: inline; }
+  .item.sub { padding-left: 10px; font-size: 15px; }
+}
+
+/* Making one from a template: the sentence, then the button, then what happened. */
+.make { font: inherit; font-weight: 600; padding: 10px 18px; border: 0; border-radius: 8px; background: var(--accent); color: #fff; cursor: pointer; }
+.make:disabled { opacity: 0.4; cursor: default; }
+.result { margin: 10px 0 4px; }
+.result.bad { color: var(--warn); }
+.creator { margin-bottom: 14px; }
+.doc + .doc { margin-top: 0; }
