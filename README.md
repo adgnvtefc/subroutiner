@@ -123,7 +123,7 @@ The conversations themselves are orchestra's: `~/.orchestra/subroutiner/symphoni
 
 ## Tailnet or public
 
-Not yet either: both ports answer on this Mac only. `PAGE_PORT` is ready to be made public through Tailscale Funnel, for the page on GitHub Pages, because people without an account should be able to see what it can do. Nothing else may ever be passed to Funnel.
+Public, for the page only. It's published at https://adgnvtefc.github.io/subroutiner/ (`.github/workflows/pages.yml` publishes `web/` on every push to main) and calls `PAGE_PORT` through Tailscale Funnel at `https://hanmos-mac-studio.tail6c4683.ts.net/subroutiner`, because people without an account should be able to see what it can do. `PORT`, with the doors, is never passed to Funnel. monitor-hub lists both ports.
 
 ## catseye events
 
